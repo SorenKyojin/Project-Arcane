@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DiscordAlt</title>
+  <link rel="stylesheet" href="output.css" />
+</head>
+<body class="h-screen overflow-hidden bg-chat font-sans text-text">
+
+  <!-- Écran de connexion -->
+  <main id="auth" class="h-full flex items-center justify-center bg-rail">
+    <form id="auth-form" class="w-96 rounded-md bg-chat p-8 space-y-4">
+      <h1 class="text-2xl font-semibold text-center">Content de te revoir</h1>
+      <label class="block text-xs font-semibold text-muted">Serveur
+        <input id="server" class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" placeholder="http://localhost:3000" />
+      </label>
+      <label class="block text-xs font-semibold text-muted">Nom d'utilisateur
+        <input id="username" required class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" />
+      </label>
+      <label class="block text-xs font-semibold text-muted">Mot de passe
+        <input id="password" type="password" required minlength="8" class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" />
+      </label>
+      <p id="auth-error" class="text-sm text-red-400 min-h-5"></p>
+      <button id="btn-login" type="submit" class="w-full rounded bg-accent py-2.5 font-medium text-white hover:brightness-110">Se connecter</button>
+      <button id="btn-register" type="button" class="w-full text-sm text-sky-400 hover:underline">Créer un compte</button>
+    </form>
+  </main>
+
+  <!-- Application -->
+  <div id="app" class="hidden h-full flex">
+    <nav class="w-[72px] shrink-0 bg-rail py-3 flex flex-col items-center gap-2">
+      <div class="h-12 w-12 rounded-2xl bg-accent flex items-center justify-center font-semibold" title="Mon serveur">MS</div>
+    </nav>
+
+    <aside class="w-60 shrink-0 bg-side flex flex-col">
+      <header class="h-12 px-4 flex items-center font-semibold border-b border-black/20 shadow-sm">Mon serveur</header>
+      <div class="p-2 flex-1">
+        <p class="px-2 pt-3 pb-1 text-xs font-semibold text-muted">Salons textuels</p>
+        <div class="rounded bg-white/10 px-2 py-1.5 text-white"># général</div>
+      </div>
+      <footer class="h-[52px] bg-[#232428] px-2 flex items-center gap-2">
+        <div class="h-8 w-8 rounded-full bg-accent flex items-center justify-center text-sm" id="me-avatar"></div>
+        <span id="me-name" class="text-sm font-medium"></span>
+        <button id="btn-logout" class="ml-auto text-xs text-muted hover:text-text">Quitter</button>
+      </footer>
+    </aside>
+
+    <section class="flex-1 min-w-0 flex flex-col">
+      <header class="h-12 px-4 flex items-center border-b border-black/20 shadow-sm font-semibold"><span class="text-muted mr-2">#</span>général</header>
+      <div id="messages" class="flex-1 overflow-y-auto py-4"></div>
+      <form id="composer" class="px-4 pb-6">
+        <input id="input" autocomplete="off" placeholder="Envoyer un message dans #général" class="w-full rounded-lg bg-field px-4 py-3 outline-none placeholder:text-muted" />
+      </form>
+    </section>
+
+    <aside class="hidden lg:block w-60 shrink-0 bg-side p-4 text-xs font-semibold text-muted">Membres</aside>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

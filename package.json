@@ -1,0 +1,11 @@
+{
+  "name": "discord-alt",
+  "private": true,
+  "scripts": {
+    "css": "tailwindcss -i ./client/input.css -o ./client/output.css --watch",
+    "css:build": "tailwindcss -i ./client/input.css -o ./client/output.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}
