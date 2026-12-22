@@ -1,0 +1,77 @@
+/* Effets visuels d'Arcane.
+   Dégradés  : actifs si <html data-gradients="on">
+   Animations : actives si <html data-animations="on">
+   (réglables dans Paramètres ou par clic droit sur le bouton Arcane) */
+
+/* ---------- Vues : accueil (messages privés) / serveur ---------- */
+#app[data-view="home"] .only-guild { display: none !important; }
+#app[data-view="guild"] .only-home { display: none !important; }
+
+/* ---------- Dégradés ---------- */
+html[data-gradients="on"] #guild-rail {
+  background-image: linear-gradient(180deg, #1f2030 0%, #1a1b25 50%, #15161d 100%);
+}
+html[data-gradients="on"] #side-col {
+  background-image: linear-gradient(180deg, #2c2e3d 0%, #272935 55%, #232430 100%);
+}
+html[data-gradients="on"] #user-panel {
+  background-image: linear-gradient(180deg, #25262f, #1f2029);
+}
+html[data-gradients="on"] #pane-guild,
+html[data-gradients="on"] #pane-home {
+  background-image: linear-gradient(180deg, #343642 0%, #2f313c 60%, #2b2d37 100%);
+}
+html[data-gradients="on"] .fx-aside {
+  background-image: linear-gradient(180deg, #2c2e3d, #252733);
+}
+html[data-gradients="on"] .bg-accent,
+html[data-gradients="on"] .hover\:bg-accent:hover {
+  background-image: linear-gradient(135deg, #5865f2 0%, #7a5cf0 55%, #9a5cf0 100%);
+}
+html[data-gradients="on"] #auth {
+  background-image:
+    radial-gradient(1200px 600px at 20% 10%, rgba(88, 101, 242, .28), transparent 60%),
+    radial-gradient(900px 500px at 90% 90%, rgba(154, 92, 240, .22), transparent 60%);
+}
+html[data-gradients="on"] #auth-form,
+html[data-gradients="on"] dialog {
+  background-image: linear-gradient(160deg, #363845, #2d2f3a);
+}
+
+/* ---------- Animations ---------- */
+@keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes fx-pop     { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes fx-glow {
+  0%, 100% { box-shadow: 0 0 10px rgba(122, 92, 240, .35); }
+  50%      { box-shadow: 0 0 22px rgba(122, 92, 240, .65); }
+}
+@keyframes fx-shift {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.fx-enter   { animation: fx-fade-up .22s ease-out; }
+.fx-message { animation: fx-fade-up .18s ease-out; }
+dialog[open]            { animation: fx-pop .16s ease-out; }
+dialog[open]::backdrop  { animation: fx-fade .16s ease-out; }
+#ctx:not(.hidden)       { animation: fx-pop .12s ease-out; }
+#auth-form              { animation: fx-fade-up .4s ease-out; }
+
+/* Le bouton Arcane brille doucement quand l'accueil est actif */
+#btn-home[data-active="true"] { animation: fx-glow 3.2s ease-in-out infinite; }
+html[data-gradients="on"] #btn-home[data-active="true"] {
+  background-size: 200% 200%;
+  animation: fx-glow 3.2s ease-in-out infinite, fx-shift 6s ease infinite;
+}
+
+/* Animations désactivées : on coupe tout (transitions Tailwind comprises) */
+html[data-animations="off"] *,
+html[data-animations="off"] *::before,
+html[data-animations="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+html[data-animations="off"] dialog::backdrop { animation: none !important; }
