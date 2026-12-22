@@ -48,6 +48,72 @@ function applyFx(save = true) {
 function setTheme(id) { fx.theme = id; applyFx(); }
 function toggleAnim() { fx.animations = !fx.animations; applyFx(); }
 
+// ---------- Sons de notification ----------
+const NOTIFY_SOUNDS = [
+  { id: "notify1", label: "Notification 1", src: "res/notify1.mp3" },
+  { id: "notify2", label: "Notification 2", src: "res/notify2.mp3" },
+  { id: "notify3", label: "Notification 3", src: "res/notify3.mp3" },
+  { id: "notify4", label: "Notification 4", src: "res/notify4.mp3" },
+  { id: "notify5", label: "Notification 5", src: "res/notify5.mp3" },
+];
+const FRIENDSHIP_SOUND_SRC = "res/friendship.mp3";
+
+const soundPrefs = { notifySound: "notify1", soundEnabled: true };
+try {
+  const savedSnd = JSON.parse(localStorage.getItem("arcane_sounds") || "{}");
+  if (NOTIFY_SOUNDS.some((s) => s.id === savedSnd.notifySound)) soundPrefs.notifySound = savedSnd.notifySound;
+  if (typeof savedSnd.soundEnabled === "boolean") soundPrefs.soundEnabled = savedSnd.soundEnabled;
+} catch { /* valeurs par défaut */ }
+
+const audioCache = new Map();
+let lastSoundAt = 0;
+
+function getAudio(src) {
+  let audio = audioCache.get(src);
+  if (!audio) {
+    audio = new Audio(src);
+    audio.preload = "auto";
+    audioCache.set(src, audio);
+  }
+  return audio;
+}
+
+function playSound(src, { bypassMute = false, throttleMs = 400 } = {}) {
+  if (!bypassMute && !soundPrefs.soundEnabled) return;
+  const now = Date.now();
+  if (throttleMs && now - lastSoundAt < throttleMs) return;
+  lastSoundAt = now;
+  try {
+    const base = getAudio(src);
+    const clip = base.cloneNode();
+    clip.volume = 0.7;
+    clip.play().catch(() => { /* bloqué tant qu'il n'y a pas eu d'interaction utilisateur */ });
+  } catch { /* audio indisponible */ }
+}
+
+function playNotifySound() {
+  const item = NOTIFY_SOUNDS.find((s) => s.id === soundPrefs.notifySound) || NOTIFY_SOUNDS[0];
+  playSound(item.src);
+}
+
+function saveSoundPrefs() {
+  try { localStorage.setItem("arcane_sounds", JSON.stringify(soundPrefs)); } catch { /* ignoré */ }
+}
+
+function renderSoundSettings() {
+  const sel = $("notify-sound-select");
+  if (!sel) return;
+  sel.replaceChildren();
+  for (const s of NOTIFY_SOUNDS) {
+    const opt = el("option", "", s.label);
+    opt.value = s.id;
+    opt.selected = s.id === soundPrefs.notifySound;
+    sel.append(opt);
+  }
+  const toggle = $("notify-sound-enabled");
+  if (toggle) toggle.checked = soundPrefs.soundEnabled;
+}
+
 function renderThemeCards() {
   const grid = $("theme-grid");
   grid.replaceChildren();
@@ -166,6 +232,7 @@ async function start(base, token, opts = {}) {
   });
   state.unread.clear();
   connectWs();
+  knownFriendIds = null;
   try {
     const [me, guilds] = await Promise.all([api("/me"), api("/guilds")]);
     state.me = me;
@@ -210,6 +277,7 @@ function showAuth() {
   $("auth").classList.remove("hidden");
 }
 function logout() {
+  knownFriendIds = null;
   disconnect();
   localStorage.removeItem("token");
   showAuth();
@@ -248,7 +316,28 @@ function onEvent(ev) {
     case "presence": setPresence(ev.user_id, ev.online); break;
     case "friends_changed": loadFriends(); break;
     case "dm_message": onDmMessage(ev); break;
+    case "message":
+      if (ev.channel_id === state.channelId) {
+        addMessage(ev, true);
+        if (isMentioningMe(ev) && !document.hasFocus()) playNotifySound();
+      } else {
+        state.unread.add(ev.channel_id);
+        renderChannels();
+        if (isMentioningMe(ev)) playNotifySound();
+      }
+      break;
   }
+}
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isMentioningMe(ev) {
+  if (!state.me || ev.author_id === state.userId || !ev.content) return false;
+  const name = escapeRegExp(state.me.username);
+  const tag = escapeRegExp(`${state.me.username}#${state.me.discriminator}`);
+  const re = new RegExp(`(?:^|[\\s([{"'«])@(?:${tag}|${name})(?=$|[\\s)\\]}.,!?:;»'"])`, "i");
+  return re.test(ev.content);
 }
 
 // ---------- Vues : accueil (amis / messages privés) / serveur ----------
@@ -461,10 +550,26 @@ function renderFriendsList() {
 }
 
 // ---------- Amis : chargement, présence ----------
+let knownFriendIds = null;
+
 async function loadFriends() {
-  try { state.friends = await api("/friends"); } catch { return; }
+  let next;
+  try { next = await api("/friends"); } catch { return; }
+
+  const nextIds = new Set((next.friends || []).map((u) => u.id));
+  if (knownFriendIds !== null) {
+    const gainedFriend = [...nextIds].some((id) => !knownFriendIds.has(id));
+    if (gainedFriend) playSound(FRIENDSHIP_SOUND_SRC, { throttleMs: 800 });
+  }
+  knownFriendIds = nextIds;
+
+  state.friends = next;
   renderHomeAll();
 }
+// async function loadFriends() {
+//   try { state.friends = await api("/friends"); } catch { return; }
+//   renderHomeAll();
+// }
 
 function setPresence(uid, online) {
   const upd = (u) => { if (u.id === uid) u.online = online; };
@@ -537,6 +642,9 @@ function onDmMessage(ev) {
     if (!mine && document.hasFocus()) api(`/dms/${dm.id}/read`, "POST").catch(() => {});
   } else if (!mine) {
     dm.unread += 1;
+  }
+  if (!mine && (!viewing || !document.hasFocus())) {
+    playNotifySound();
   }
   sortDms();
   renderHomeAll();
@@ -677,6 +785,21 @@ $("modal-form").addEventListener("submit", async (e) => {
   const err = await modalHandler($("modal-input").value.trim());
   if (err) $("modal-error").textContent = err;
   else $("modal").close();
+});
+$("notify-sound-select")?.addEventListener("change", (e) => {
+  soundPrefs.notifySound = e.target.value;
+  saveSoundPrefs();
+  playNotifySound(); // aperçu immédiat au choix
+});
+$("notify-sound-enabled")?.addEventListener("change", (e) => {
+  soundPrefs.soundEnabled = e.target.checked;
+  saveSoundPrefs();
+});
+$("btn-test-notify")?.addEventListener("click", () => {
+  playSound(
+    (NOTIFY_SOUNDS.find((s) => s.id === soundPrefs.notifySound) || NOTIFY_SOUNDS[0]).src,
+    { bypassMute: true, throttleMs: 0 },
+  );
 });
 
 function openFind() {
