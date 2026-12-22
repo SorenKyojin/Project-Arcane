@@ -1,11 +1,14 @@
 <!doctype html>
-<html lang="fr" data-gradients="on" data-animations="on">
+<html lang="fr" data-theme="arcane" data-animations="on">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arcane</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%235865f2'/%3E%3Cpath d='M16 6 25 26M16 6 7 26M10.5 20h11' stroke='white' stroke-width='3' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="output.css" />
+  <!-- Phosphor Icons (version Web), copiés localement par « npm install » -->
+  <link rel="stylesheet" href="vendor/phosphor/regular/style.css" />
+  <link rel="stylesheet" href="vendor/phosphor/fill/style.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="h-screen overflow-hidden bg-chat font-sans text-text">
@@ -20,20 +23,20 @@
 
   <!-- Écran de connexion -->
   <main id="auth" class="h-full flex items-center justify-center bg-rail">
-    <form id="auth-form" class="w-96 rounded-md bg-chat p-8 space-y-4">
-      <h1 class="text-2xl font-semibold text-center">Content de te revoir</h1>
+    <form id="auth-form" class="w-96 max-w-[92vw] rounded-md bg-chat p-8 space-y-4">
+      <h1 class="text-2xl font-semibold text-center text-hi">Content de te revoir</h1>
       <label class="block text-xs font-semibold text-muted">Serveur
-        <input id="server" class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" placeholder="http://localhost:3000" />
+        <input id="server" class="field mt-1 w-full rounded p-2.5 outline-none" placeholder="http://localhost:3000" />
       </label>
       <label class="block text-xs font-semibold text-muted">Nom d'utilisateur
-        <input id="username" required class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" />
+        <input id="username" required class="field mt-1 w-full rounded p-2.5 outline-none" />
       </label>
       <label class="block text-xs font-semibold text-muted">Mot de passe
-        <input id="password" type="password" required minlength="8" class="mt-1 w-full rounded bg-rail p-2.5 text-text outline-none" />
+        <input id="password" type="password" required minlength="8" class="field mt-1 w-full rounded p-2.5 outline-none" />
       </label>
-      <p id="auth-error" class="text-sm text-red-400 min-h-5"></p>
-      <button id="btn-login" type="submit" class="w-full rounded bg-accent py-2.5 font-medium text-white hover:brightness-110">Se connecter</button>
-      <button id="btn-register" type="button" class="w-full text-sm text-sky-400 hover:underline">Créer un compte</button>
+      <p id="auth-error" class="text-sm text-bad min-h-5"></p>
+      <button id="btn-login" type="submit" class="btn-primary w-full rounded bg-accent py-2.5 font-medium text-on">Se connecter</button>
+      <button id="btn-register" type="button" class="w-full text-sm text-link hover:underline">Créer un compte</button>
     </form>
   </main>
 
@@ -43,45 +46,47 @@
     <!-- Barre des serveurs -->
     <nav id="guild-rail" class="w-[72px] shrink-0 bg-rail py-3 flex flex-col items-center gap-2 overflow-y-auto">
       <div class="group relative flex w-full justify-center">
-        <span id="home-pill" class="absolute left-0 top-1/2 w-1 -translate-y-1/2 rounded-r-full bg-white transition-all h-0"></span>
+        <span id="home-pill" class="absolute left-0 top-1/2 w-1 -translate-y-1/2 rounded-r-full bg-hi transition-all h-0"></span>
         <button id="btn-home" title="Arcane — Messages privés" class="h-12 w-12 shrink-0 flex items-center justify-center rounded-3xl bg-chat text-text transition-all">
           <svg class="h-7 w-7" aria-hidden="true"><use href="#logo" /></svg>
         </button>
       </div>
-      <div class="h-0.5 w-8 shrink-0 rounded bg-white/10"></div>
+      <div class="h-0.5 w-8 shrink-0 rounded bg-hov"></div>
       <div id="guild-list" class="flex w-full flex-col items-center gap-2"></div>
-      <button id="btn-add-guild" title="Ajouter un serveur" class="h-12 w-12 shrink-0 rounded-3xl bg-chat text-2xl text-green-400 transition-all hover:rounded-xl hover:bg-green-500 hover:text-white">+</button>
+      <button id="btn-add-guild" title="Ajouter un serveur" class="h-12 w-12 shrink-0 flex items-center justify-center rounded-3xl bg-chat text-ok transition-all hover:rounded-xl hover:bg-ok hover:text-on">
+        <i class="ph ph-plus text-2xl"></i>
+      </button>
     </nav>
 
     <!-- Colonne latérale : salons du serveur ou messages privés + panneau utilisateur -->
     <div id="side-col" class="w-60 shrink-0 bg-side flex flex-col">
 
       <div id="sidebar-guild" class="only-guild flex min-h-0 flex-1 flex-col">
-        <header class="h-12 px-4 flex items-center justify-between border-b border-black/20 shadow-sm">
-          <span id="guild-name" class="font-semibold truncate"></span>
-          <button id="btn-invite" class="hidden text-xs text-muted transition-colors hover:text-text">Inviter</button>
+        <header class="h-12 px-4 flex items-center justify-between border-b border-line shadow-sm">
+          <span id="guild-name" class="font-semibold text-hi truncate"></span>
+          <button id="btn-invite" class="hidden inline-flex items-center gap-1 text-xs text-muted transition-colors hover:text-hi"><i class="ph ph-user-plus text-base"></i>Inviter</button>
         </header>
         <div class="p-2 flex-1 overflow-y-auto">
           <div class="flex items-center justify-between px-2 pt-3 pb-1">
             <p class="text-xs font-semibold text-muted">Salons textuels</p>
-            <button id="btn-add-channel" title="Créer un salon" class="hidden text-lg leading-none text-muted transition-colors hover:text-text">+</button>
+            <button id="btn-add-channel" title="Créer un salon" class="hidden text-muted transition-colors hover:text-hi"><i class="ph ph-plus text-lg"></i></button>
           </div>
           <div id="channel-list" class="space-y-0.5"></div>
         </div>
       </div>
 
       <div id="sidebar-home" class="only-home flex min-h-0 flex-1 flex-col">
-        <header class="h-12 px-2.5 flex items-center border-b border-black/20 shadow-sm">
-          <button id="btn-find" class="w-full truncate rounded bg-rail px-2 py-1 text-left text-sm text-muted">Trouver ou commencer une conversation</button>
+        <header class="h-12 px-2.5 flex items-center border-b border-line shadow-sm">
+          <button id="btn-find" class="field field-btn w-full truncate rounded px-2 py-1 text-left text-sm">Trouver ou commencer une conversation</button>
         </header>
         <div class="p-2 flex-1 overflow-y-auto">
-          <button id="nav-friends" class="flex w-full items-center gap-3 rounded bg-white/10 px-2 py-2.5 text-white">
-            <svg viewBox="0 0 24 24" class="h-6 w-6" fill="currentColor" aria-hidden="true"><circle cx="9" cy="8" r="3.5" /><path d="M2.5 19c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6z" /><circle cx="17" cy="9" r="2.8" opacity=".8" /><path d="M16 13.2c3.2.1 5.5 2.1 5.5 5.3h-4.3c0-2-.5-3.7-1.2-5.3z" opacity=".8" /></svg>
+          <button id="nav-friends" class="flex w-full items-center gap-3 rounded bg-hov px-2 py-2.5 text-hi">
+            <i class="ph-fill ph-users text-2xl"></i>
             <span class="font-medium">Amis</span>
           </button>
           <div class="flex items-center justify-between px-2 pt-4 pb-1">
             <p class="text-xs font-semibold text-muted">Messages privés</p>
-            <button id="btn-new-dm" title="Créer un MP" class="text-lg leading-none text-muted transition-colors hover:text-text">+</button>
+            <button id="btn-new-dm" title="Créer un MP" class="text-muted transition-colors hover:text-hi"><i class="ph ph-plus text-lg"></i></button>
           </div>
           <div id="dm-list" class="space-y-0.5">
             <p class="px-2 py-1 text-xs text-muted">Aucune conversation pour l'instant.</p>
@@ -89,44 +94,40 @@
         </div>
       </div>
 
-      <footer id="user-panel" class="h-[52px] shrink-0 bg-[#232428] px-2 flex items-center gap-2">
+      <footer id="user-panel" class="h-[52px] shrink-0 bg-panel px-2 flex items-center gap-2">
         <div class="relative">
-          <div id="me-avatar" class="h-8 w-8 rounded-full bg-accent flex items-center justify-center text-sm"></div>
-          <span class="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[#232428] bg-green-500"></span>
+          <div id="me-avatar" class="h-8 w-8 rounded-full bg-accent text-on flex items-center justify-center text-sm"></div>
+          <span class="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-panel bg-ok"></span>
         </div>
         <div class="min-w-0 leading-tight">
-          <div id="me-name" class="truncate text-sm font-medium"></div>
+          <div id="me-name" class="truncate text-sm font-medium text-hi"></div>
           <div class="text-xs text-muted">En ligne</div>
         </div>
-        <button id="btn-settings" title="Paramètres utilisateur" class="ml-auto rounded p-1.5 text-muted transition-colors hover:bg-white/10 hover:text-text">
-          <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" stroke-width="2" />
-            <circle cx="12" cy="12" r="6" stroke-width="2" />
-            <circle cx="12" cy="12" r="7.5" stroke-width="3" stroke-dasharray="2.945 2.945" />
-          </svg>
+        <button id="btn-settings" title="Paramètres utilisateur" class="ml-auto rounded p-1.5 text-muted transition-colors hover:bg-hov hover:text-hi">
+          <i class="ph ph-gear text-xl"></i>
         </button>
       </footer>
     </div>
 
     <!-- Zone principale : salon du serveur -->
     <section id="pane-guild" class="only-guild flex-1 min-w-0 flex flex-col">
-      <header class="h-12 px-4 flex items-center border-b border-black/20 shadow-sm font-semibold">
-        <span id="channel-hash" class="text-muted mr-2 hidden">#</span><span id="channel-title"></span>
+      <header class="h-12 px-4 flex items-center border-b border-line shadow-sm font-semibold text-hi">
+        <i id="channel-hash" class="ph ph-hash hidden text-2xl text-muted mr-1.5"></i><span id="channel-title"></span>
       </header>
       <div id="messages" class="flex-1 overflow-y-auto py-4"></div>
       <form id="composer" class="px-4 pb-6">
-        <input id="input" autocomplete="off" disabled placeholder="Sélectionne un salon" class="w-full rounded-lg bg-field px-4 py-3 outline-none placeholder:text-muted disabled:opacity-50" />
+        <input id="input" autocomplete="off" disabled placeholder="Sélectionne un salon" class="field w-full rounded-lg px-4 py-3 outline-none" />
       </form>
     </section>
 
     <!-- Zone principale : accueil (amis / messages privés) -->
     <section id="pane-home" class="only-home flex-1 min-w-0 flex flex-col">
-      <header class="h-12 px-4 flex items-center gap-4 border-b border-black/20 shadow-sm">
-        <div class="flex items-center gap-2 font-semibold text-white">
-          <svg viewBox="0 0 24 24" class="h-6 w-6 text-muted" fill="currentColor" aria-hidden="true"><circle cx="9" cy="8" r="3.5" /><path d="M2.5 19c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6z" /><circle cx="17" cy="9" r="2.8" opacity=".8" /><path d="M16 13.2c3.2.1 5.5 2.1 5.5 5.3h-4.3c0-2-.5-3.7-1.2-5.3z" opacity=".8" /></svg>
+      <header class="h-12 px-4 flex items-center gap-4 border-b border-line shadow-sm">
+        <div class="flex items-center gap-2 font-semibold text-hi">
+          <i class="ph-fill ph-users text-2xl text-muted"></i>
           Amis
         </div>
-        <span class="h-6 w-px bg-white/10"></span>
+        <span class="h-6 w-px bg-hov"></span>
         <div id="friend-tabs" class="flex items-center gap-2 text-sm">
           <button data-tab="online">En ligne</button>
           <button data-tab="all">Tous</button>
@@ -137,13 +138,13 @@
       </header>
       <div class="flex min-h-0 flex-1">
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <svg class="h-24 w-24 text-white/10" aria-hidden="true"><use href="#logo" /></svg>
-          <p id="friends-title" class="mt-4 text-lg font-semibold text-white"></p>
+          <svg class="h-24 w-24 text-hov" aria-hidden="true"><use href="#logo" /></svg>
+          <p id="friends-title" class="mt-4 text-lg font-semibold text-hi"></p>
           <p id="friends-text" class="mt-1 max-w-sm text-sm text-muted"></p>
         </div>
-        <aside class="fx-aside hidden xl:block w-[360px] shrink-0 border-l border-black/20 bg-side p-4">
-          <h3 class="text-xl font-bold text-white">Activité en cours</h3>
-          <p class="mt-3 font-semibold text-white">C'est calme pour l'instant...</p>
+        <aside class="fx-aside hidden xl:block w-[360px] shrink-0 border-l border-line bg-side p-4">
+          <h3 class="text-xl font-bold text-hi">Activité en cours</h3>
+          <p class="mt-3 font-semibold text-hi">C'est calme pour l'instant...</p>
           <p class="mt-1 text-sm text-muted">Quand un ami sera en ligne, son activité s'affichera ici.</p>
         </aside>
       </div>
@@ -152,54 +153,46 @@
     <aside class="fx-aside only-guild hidden lg:block w-60 shrink-0 bg-side p-4 text-xs font-semibold text-muted">Membres</aside>
   </div>
 
-  <!-- Menu contextuel du bouton Arcane (clic droit) -->
-  <div id="ctx" class="fixed z-50 hidden w-60 rounded-md bg-[#111214] p-1.5 text-sm shadow-2xl">
-    <button id="ctx-anim" class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-white">
-      <span>Animations</span><span id="ctx-anim-check" class="w-4 text-center"></span>
-    </button>
-    <button id="ctx-grad" class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-white">
-      <span>Dégradés</span><span id="ctx-grad-check" class="w-4 text-center"></span>
-    </button>
-    <div class="my-1 h-px bg-white/10"></div>
-    <button id="ctx-settings" class="flex w-full items-center rounded px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-white">Paramètres d'apparence</button>
-  </div>
+  <!-- Menu contextuel du bouton Arcane (clic droit), rempli par app.js -->
+  <div id="ctx" class="fixed z-50 hidden w-60 rounded-md bg-menu p-1.5 text-sm text-text"></div>
 
   <!-- Paramètres utilisateur -->
-  <dialog id="settings" class="rounded-md bg-chat text-text p-6 w-[28rem] max-w-[92vw] backdrop:bg-black/70">
-    <div class="space-y-4">
-      <h2 class="text-xl font-semibold">Paramètres utilisateur</h2>
+  <dialog id="settings" class="w-[34rem] max-w-[92vw] max-h-[90vh] overflow-y-auto rounded-md bg-chat p-6 text-text">
+    <div class="space-y-5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-semibold text-hi">Paramètres utilisateur</h2>
+        <button id="settings-x" title="Fermer" class="rounded-full p-1.5 text-muted transition-colors hover:bg-hov hover:text-hi"><i class="ph ph-x text-xl"></i></button>
+      </div>
       <section>
-        <p class="mb-1 text-xs font-semibold uppercase text-muted">Apparence</p>
-        <label class="flex cursor-pointer items-center justify-between py-2">
-          <span><span class="block font-medium">Dégradés</span><span class="block text-xs text-muted">Fonds et boutons en dégradé de couleurs.</span></span>
-          <input id="fx-gradients" type="checkbox" class="peer sr-only" />
-          <span class="relative h-6 w-10 shrink-0 rounded-full bg-field transition-colors peer-checked:bg-green-500 peer-focus-visible:ring-2 peer-focus-visible:ring-white/50 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-4"></span>
-        </label>
-        <label class="flex cursor-pointer items-center justify-between py-2">
-          <span><span class="block font-medium">Animations</span><span class="block text-xs text-muted">Transitions, apparition des messages, effets lumineux.</span></span>
-          <input id="fx-animations" type="checkbox" class="peer sr-only" />
-          <span class="relative h-6 w-10 shrink-0 rounded-full bg-field transition-colors peer-checked:bg-green-500 peer-focus-visible:ring-2 peer-focus-visible:ring-white/50 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-4"></span>
-        </label>
-        <p class="mt-1 text-xs text-muted">Astuce : fais un clic droit sur le bouton Arcane pour les activer ou les désactiver rapidement.</p>
+        <p class="mb-2 text-xs font-semibold uppercase text-muted">Thème</p>
+        <div id="theme-grid" class="grid grid-cols-2 gap-2"></div>
       </section>
-      <div class="flex items-center justify-between border-t border-white/10 pt-4">
-        <button id="btn-logout" class="rounded border border-red-500 px-4 py-2 text-sm text-red-400 transition-colors hover:bg-red-500 hover:text-white">Se déconnecter</button>
-        <button id="settings-close" class="rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:brightness-110">Fermer</button>
+      <section>
+        <p class="mb-1 text-xs font-semibold uppercase text-muted">Animations</p>
+        <label class="flex cursor-pointer items-center justify-between py-2">
+          <span><span class="block font-medium text-hi">Animations</span><span class="block text-xs text-muted">Transitions, apparition des messages, effets lumineux.</span></span>
+          <span class="switch"><input id="fx-animations" type="checkbox" /><span class="switch-track"></span></span>
+        </label>
+        <p class="mt-1 text-xs text-muted">Astuce : fais un clic droit sur le bouton Arcane pour changer de thème ou couper les animations rapidement.</p>
+      </section>
+      <div class="flex items-center justify-between border-t border-line pt-4">
+        <button id="btn-logout" class="flex items-center gap-2 rounded border border-bad px-4 py-2 text-sm text-bad transition-colors hover:bg-bad hover:text-on"><i class="ph ph-sign-out text-base"></i>Se déconnecter</button>
+        <button id="settings-close" class="btn-primary rounded bg-accent px-4 py-2 text-sm font-medium text-on">Fermer</button>
       </div>
     </div>
   </dialog>
 
   <!-- Boîte de dialogue générique -->
-  <dialog id="modal" class="rounded-md bg-chat text-text p-6 w-96 max-w-[92vw] backdrop:bg-black/70">
+  <dialog id="modal" class="w-96 max-w-[92vw] rounded-md bg-chat p-6 text-text">
     <form id="modal-form" class="space-y-4">
-      <h2 id="modal-title" class="text-xl font-semibold"></h2>
+      <h2 id="modal-title" class="text-xl font-semibold text-hi"></h2>
       <p id="modal-text" class="text-sm text-muted"></p>
-      <input id="modal-input" class="w-full rounded bg-rail p-2.5 outline-none" />
-      <p id="modal-error" class="text-sm text-red-400 min-h-5"></p>
+      <input id="modal-input" class="field w-full rounded p-2.5 outline-none" />
+      <p id="modal-error" class="text-sm text-bad min-h-5"></p>
       <div class="flex items-center justify-end gap-2">
-        <button type="button" id="modal-alt" class="mr-auto hidden text-sm text-sky-400 hover:underline"></button>
+        <button type="button" id="modal-alt" class="mr-auto hidden text-sm text-link hover:underline"></button>
         <button type="button" id="modal-cancel" class="px-4 py-2 text-sm hover:underline">Annuler</button>
-        <button type="submit" id="modal-ok" class="rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:brightness-110">OK</button>
+        <button type="submit" id="modal-ok" class="btn-primary rounded bg-accent px-4 py-2 text-sm font-medium text-on">OK</button>
       </div>
     </form>
   </dialog>

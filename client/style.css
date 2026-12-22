@@ -1,70 +1,249 @@
-/* Effets visuels d'Arcane.
-   Dégradés  : actifs si <html data-gradients="on">
-   Animations : actives si <html data-animations="on">
-   (réglables dans Paramètres ou par clic droit sur le bouton Arcane) */
+/* =====================================================================
+   Arcane : thèmes et effets visuels
+   Thème choisi   : <html data-theme="classic | arcane | lueur | aero">
+   Animations     : <html data-animations="on | off">
+   Chaque thème définit des couleurs (variables --c-*, lues par Tailwind)
+   et des effets (--g-* dégradés, --edge contours, --dlg-fx lueur des fenêtres...).
+   ===================================================================== */
+
+/* ---------- Thème « Classique » (plat, comme Discord) : valeurs par défaut ---------- */
+:root {
+  --c-rail: 30 31 34;  --c-side: 43 45 49;  --c-chat: 49 51 56;  --c-field: 56 58 64;
+  --c-input: 30 31 34; --c-panel: 35 36 40; --c-menu: 17 18 20;
+  --c-accent: 88 101 242; --c-on: 255 255 255;
+  --c-text: 219 222 225;  --c-hi: 255 255 255; --c-muted: 148 155 164;
+  --c-link: 0 168 252;    --c-ok: 35 165 90;   --c-bad: 242 63 66;
+  --c-hov: rgb(255 255 255 / .10); --c-hov2: rgb(255 255 255 / .05); --c-line: rgb(0 0 0 / .20);
+
+  --g-rail: none; --g-side: none; --g-chat: none; --g-panel: none;
+  --g-auth: none; --g-accent: none; --g-dlg: none;
+  --edge: transparent; --edge-accent: transparent;
+  --btn-border-w: 0px; --btn-fx: none; --btn-text-shadow: none;
+  --dlg-fx: 0 8px 24px rgb(0 0 0 / .4); --dlg-blur: none; --r-dlg: 6px;
+  --backdrop: rgb(0 0 0 / .7);
+}
+
+/* ---------- Thème « Arcane » : dégradés sobres et contours fins ---------- */
+html[data-theme="arcane"] {
+  --c-rail: 24 25 38;  --c-side: 34 36 54;  --c-chat: 41 43 63;  --c-field: 52 55 80;
+  --c-input: 24 25 38; --c-panel: 28 29 44; --c-menu: 20 21 33;
+  --c-accent: 88 101 242; --c-on: 255 255 255;
+  --c-text: 221 224 240;  --c-hi: 255 255 255; --c-muted: 150 156 186;
+  --c-link: 96 180 255;   --c-ok: 52 190 110;  --c-bad: 245 90 100;
+  --c-hov: rgb(140 150 255 / .14); --c-hov2: rgb(140 150 255 / .07); --c-line: rgb(0 0 0 / .28);
+
+  --g-rail: linear-gradient(180deg, rgb(28 30 46) 0%, rgb(20 21 32) 100%);
+  --g-side: linear-gradient(180deg, rgb(38 40 60) 0%, rgb(31 33 50) 100%);
+  --g-chat: linear-gradient(180deg, rgb(44 46 68) 0%, rgb(38 40 58) 100%);
+  --g-panel: linear-gradient(180deg, rgb(32 34 52), rgb(26 27 42));
+  --g-auth: radial-gradient(900px 500px at 15% 10%, rgb(88 101 242 / .30), transparent 60%),
+            radial-gradient(800px 500px at 90% 95%, rgb(150 90 240 / .22), transparent 60%);
+  --g-accent: linear-gradient(180deg, rgb(112 124 255) 0%, rgb(88 101 242) 55%, rgb(72 84 222) 100%);
+  --g-dlg: linear-gradient(180deg, rgb(48 50 74), rgb(38 40 60));
+  --edge: rgb(120 130 255 / .18); --edge-accent: rgb(160 170 255 / .55);
+  --btn-border-w: 1px;
+  --btn-fx: 0 3px 0 rgb(46 54 168), inset 0 1px 0 rgb(255 255 255 / .28);
+  --dlg-fx: 0 0 0 1px rgb(120 130 255 / .30), inset 0 0 22px rgb(120 130 255 / .10), 0 18px 50px rgb(0 0 0 / .55);
+  --r-dlg: 14px;
+}
+
+/* ---------- Thème « Lueur » : vert spectral et lueur intérieure ---------- */
+html[data-theme="lueur"] {
+  --c-rail: 6 16 16;  --c-side: 10 24 23;  --c-chat: 12 29 27;  --c-field: 18 42 39;
+  --c-input: 5 13 13; --c-panel: 8 19 18;  --c-menu: 4 11 11;
+  --c-accent: 29 200 150; --c-on: 3 30 24;
+  --c-text: 205 236 226;  --c-hi: 240 255 250; --c-muted: 121 172 160;
+  --c-link: 94 234 212;   --c-ok: 52 211 153;  --c-bad: 255 120 130;
+  --c-hov: rgb(52 211 153 / .14); --c-hov2: rgb(52 211 153 / .07); --c-line: rgb(0 0 0 / .45);
+
+  --g-rail: linear-gradient(180deg, rgb(9 23 22), rgb(4 12 12));
+  --g-side: linear-gradient(180deg, rgb(12 31 29), rgb(7 20 19));
+  --g-chat: linear-gradient(180deg, rgb(14 35 33), rgb(9 25 24));
+  --g-panel: linear-gradient(180deg, rgb(10 25 24), rgb(6 16 15));
+  --g-auth: radial-gradient(900px 520px at 50% 0%, rgb(34 211 170 / .22), transparent 65%);
+  --g-accent: linear-gradient(135deg, rgb(24 196 140), rgb(42 218 198));
+  --g-dlg: linear-gradient(180deg, rgb(13 33 31), rgb(7 20 19));
+  --edge: rgb(52 211 153 / .22); --edge-accent: rgb(120 245 215 / .70);
+  --btn-border-w: 1px;
+  --btn-fx: 0 0 18px rgb(34 211 170 / .40), inset 0 1px 0 rgb(255 255 255 / .35);
+  --dlg-fx: 0 0 0 1px rgb(52 211 153 / .38), inset 0 0 32px rgb(52 211 153 / .20),
+            0 0 44px rgb(34 211 170 / .18), 0 24px 60px rgb(0 0 0 / .6);
+  --r-dlg: 16px;
+}
+html[data-theme="lueur"] #auth-form h1,
+html[data-theme="lueur"] dialog h2 { text-shadow: 0 0 14px rgb(52 211 153 / .45); }
+
+/* ---------- Thème « Aero » : verre et reflets (Frutiger Aero, façon Vista / 7) ---------- */
+html[data-theme="aero"] {
+  --c-rail: 120 176 228; --c-side: 214 234 250; --c-chat: 238 247 254; --c-field: 255 255 255;
+  --c-input: 255 255 255; --c-panel: 188 218 244; --c-menu: 247 251 255;
+  --c-accent: 38 178 110; --c-on: 255 255 255;
+  --c-text: 28 54 84;     --c-hi: 8 30 58;  --c-muted: 84 114 144;
+  --c-link: 0 98 204;     --c-ok: 22 150 80; --c-bad: 200 40 52;
+  --c-hov: rgb(30 120 210 / .14); --c-hov2: rgb(30 120 210 / .07); --c-line: rgb(50 105 165 / .28);
+
+  --g-rail: linear-gradient(180deg, rgb(150 202 242) 0%, rgb(104 164 224) 100%);
+  --g-side: linear-gradient(180deg, rgb(228 242 253) 0%, rgb(200 224 245) 100%);
+  --g-chat: radial-gradient(700px 260px at 85% 0%, rgb(255 255 255 / .85), transparent 70%),
+            linear-gradient(180deg, rgb(244 250 255) 0%, rgb(222 238 252) 100%);
+  --g-panel: linear-gradient(180deg, rgb(206 229 247), rgb(170 204 236));
+  --g-auth: radial-gradient(900px 520px at 15% 0%, rgb(255 255 255 / .8), transparent 60%),
+            linear-gradient(180deg, rgb(140 200 245), rgb(210 238 252));
+  /* reflet de verre sur la moitié haute + base verte */
+  --g-accent: linear-gradient(180deg, rgb(255 255 255 / .55) 0%, rgb(255 255 255 / .15) 49%, rgb(255 255 255 / 0) 50%),
+              linear-gradient(180deg, rgb(86 214 150), rgb(20 160 92));
+  --g-dlg: linear-gradient(180deg, rgb(255 255 255 / .92), rgb(226 241 253 / .94));
+  --edge: rgb(60 118 180 / .35); --edge-accent: rgb(255 255 255 / .95);
+  --btn-border-w: 2px;
+  --btn-fx: 0 2px 5px rgb(0 70 40 / .45), inset 0 0 0 1px rgb(20 130 80 / .55), inset 0 -3px 6px rgb(0 110 60 / .30);
+  --btn-text-shadow: 0 1px 2px rgb(0 60 30 / .65);
+  --dlg-fx: 0 0 0 1px rgb(60 118 180 / .55), inset 0 0 0 2px rgb(255 255 255 / .85),
+            inset 0 0 36px rgb(255 255 255 / .65), 0 16px 48px rgb(30 70 120 / .45);
+  --dlg-blur: blur(10px); --r-dlg: 12px;
+  --backdrop: rgb(24 60 110 / .45);
+}
 
 /* ---------- Vues : accueil (messages privés) / serveur ---------- */
 #app[data-view="home"] .only-guild { display: none !important; }
 #app[data-view="guild"] .only-home { display: none !important; }
 
-/* ---------- Dégradés ---------- */
-html[data-gradients="on"] #guild-rail {
-  background-image: linear-gradient(180deg, #1f2030 0%, #1a1b25 50%, #15161d 100%);
+/* ---------- Surfaces : dégradés et contours (sans effet dans le thème Classique) ---------- */
+#auth        { background-image: var(--g-auth); }
+#guild-rail  { background-image: var(--g-rail);  box-shadow: inset -1px 0 0 var(--edge); }
+#side-col    { background-image: var(--g-side);  box-shadow: inset -1px 0 0 var(--edge); }
+#user-panel  { background-image: var(--g-panel); box-shadow: inset 0 1px 0 var(--edge); }
+#pane-guild, #pane-home { background-image: var(--g-chat); }
+.fx-aside    { background-image: var(--g-side);  box-shadow: inset 1px 0 0 var(--edge); }
+
+/* Fenêtres, menu contextuel, formulaire de connexion : contour + lueur intérieure selon le thème */
+dialog, #auth-form, #ctx {
+  background-image: var(--g-dlg);
+  box-shadow: var(--dlg-fx);
+  border-radius: var(--r-dlg);
+  -webkit-backdrop-filter: var(--dlg-blur);
+  backdrop-filter: var(--dlg-blur);
 }
-html[data-gradients="on"] #side-col {
-  background-image: linear-gradient(180deg, #2c2e3d 0%, #272935 55%, #232430 100%);
+#ctx { border-radius: 10px; }
+dialog::backdrop { background: var(--backdrop); }
+
+/* Éléments d'accent ronds (serveur actif, avatars) : dégradé + contour */
+.bg-accent, .hover\:bg-accent:hover {
+  background-image: var(--g-accent);
+  box-shadow: inset 0 0 0 1px var(--edge-accent);
 }
-html[data-gradients="on"] #user-panel {
-  background-image: linear-gradient(180deg, #25262f, #1f2029);
+
+/* Boutons principaux : dégradé, contour, relief (reflet de verre dans Aero) */
+.btn-primary {
+  background-image: var(--g-accent);
+  border: var(--btn-border-w) solid var(--edge-accent);
+  box-shadow: var(--btn-fx);
+  color: rgb(var(--c-on));
+  text-shadow: var(--btn-text-shadow);
+  transition: filter .15s, transform .05s;
 }
-html[data-gradients="on"] #pane-guild,
-html[data-gradients="on"] #pane-home {
-  background-image: linear-gradient(180deg, #343642 0%, #2f313c 60%, #2b2d37 100%);
+.btn-primary:hover  { filter: brightness(1.08); }
+.btn-primary:active { filter: brightness(.96); transform: translateY(1px); }
+
+
+/* =====================================================================
+   Champs de saisie et interrupteurs
+   Fond plus sombre que le thème, contour bien visible, texte blanc,
+   placeholder gris clair. Écrits en CSS pur : indépendants de Tailwind.
+   ===================================================================== */
+:root {
+  --field-bg: rgb(30 31 34); --field-text: #fff; --field-ph: rgb(176 182 192);
+  --field-fx: inset 0 0 0 1px rgb(255 255 255 / .12);
+  --field-focus-fx: inset 0 0 0 1px rgb(var(--c-accent)), 0 0 0 2px rgb(var(--c-accent) / .35);
+  --sw-off: rgb(30 31 34); --sw-off-fx: inset 0 0 0 1px rgb(255 255 255 / .12);
+  --sw-on: rgb(35 165 90); --sw-on-fx: none;
+  --sw-knob: #fff; --sw-knob-fx: 0 1px 2px rgb(0 0 0 / .35);
 }
-html[data-gradients="on"] .fx-aside {
-  background-image: linear-gradient(180deg, #2c2e3d, #252733);
+html[data-theme="arcane"] {
+  --field-bg: rgb(13 14 25); --field-ph: rgb(170 176 208);
+  --field-fx: inset 0 0 0 1px rgb(120 130 255 / .50), inset 0 2px 5px rgb(0 0 0 / .45);
+  --field-focus-fx: inset 0 0 0 1px rgb(170 178 255), 0 0 0 3px rgb(88 101 242 / .30), inset 0 2px 5px rgb(0 0 0 / .45);
+  --sw-off: linear-gradient(180deg, rgb(12 13 22), rgb(20 21 34));
+  --sw-off-fx: inset 0 0 0 1px rgb(120 130 255 / .40), inset 0 2px 4px rgb(0 0 0 / .5);
+  --sw-on: linear-gradient(180deg, rgb(112 124 255), rgb(72 84 222));
+  --sw-on-fx: inset 0 0 0 1px rgb(170 178 255 / .85), 0 0 10px rgb(88 101 242 / .45);
+  --sw-knob: linear-gradient(180deg, #fff, rgb(214 218 245)); --sw-knob-fx: 0 1px 3px rgb(0 0 0 / .5);
 }
-html[data-gradients="on"] .bg-accent,
-html[data-gradients="on"] .hover\:bg-accent:hover {
-  background-image: linear-gradient(135deg, #5865f2 0%, #7a5cf0 55%, #9a5cf0 100%);
+html[data-theme="lueur"] {
+  --field-bg: rgb(2 9 9); --field-ph: rgb(150 200 188);
+  --field-fx: inset 0 0 0 1px rgb(52 211 153 / .50), inset 0 0 12px rgb(52 211 153 / .10);
+  --field-focus-fx: inset 0 0 0 1px rgb(120 245 215), 0 0 14px rgb(34 211 170 / .45), inset 0 0 14px rgb(52 211 153 / .15);
+  --sw-off: linear-gradient(180deg, rgb(2 8 8), rgb(8 20 19));
+  --sw-off-fx: inset 0 0 0 1px rgb(52 211 153 / .40), inset 0 2px 5px rgb(0 0 0 / .6);
+  --sw-on: linear-gradient(135deg, rgb(24 196 140), rgb(42 218 198));
+  --sw-on-fx: inset 0 0 0 1px rgb(120 245 215 / .85), 0 0 14px rgb(34 211 170 / .55);
+  --sw-knob: linear-gradient(180deg, rgb(240 255 250), rgb(180 235 220)); --sw-knob-fx: 0 0 6px rgb(52 211 153 / .5);
 }
-html[data-gradients="on"] #auth {
-  background-image:
-    radial-gradient(1200px 600px at 20% 10%, rgba(88, 101, 242, .28), transparent 60%),
-    radial-gradient(900px 500px at 90% 90%, rgba(154, 92, 240, .22), transparent 60%);
+html[data-theme="aero"] {
+  /* champ en « verre sombre » : fond bleu nuit, contour clair, texte blanc */
+  --field-bg: linear-gradient(180deg, rgb(12 36 70), rgb(22 56 100)); --field-ph: rgb(176 200 230);
+  --field-fx: inset 0 0 0 1px rgb(150 200 245 / .85), inset 0 2px 6px rgb(0 0 0 / .5), 0 1px 0 rgb(255 255 255 / .8);
+  --field-focus-fx: inset 0 0 0 1px rgb(190 225 255), 0 0 0 3px rgb(80 170 240 / .45), inset 0 2px 6px rgb(0 0 0 / .5);
+  --sw-off: linear-gradient(180deg, rgb(105 140 178), rgb(150 182 212));
+  --sw-off-fx: inset 0 0 0 1px rgb(60 100 145 / .85), inset 0 2px 5px rgb(20 50 90 / .45);
+  --sw-on: var(--g-accent);
+  --sw-on-fx: inset 0 0 0 1px rgb(255 255 255 / .9), 0 1px 4px rgb(0 70 40 / .5);
+  --sw-knob: linear-gradient(180deg, #fff 0%, rgb(222 234 246) 100%);
+  --sw-knob-fx: 0 1px 3px rgb(20 50 90 / .55), inset 0 0 0 1px rgb(110 150 190 / .7);
 }
-html[data-gradients="on"] #auth-form,
-html[data-gradients="on"] dialog {
-  background-image: linear-gradient(160deg, #363845, #2d2f3a);
+
+.field {
+  background: var(--field-bg);
+  color: var(--field-text);
+  caret-color: var(--field-text);
+  box-shadow: var(--field-fx);
+  transition: box-shadow .15s;
 }
+.field::placeholder { color: var(--field-ph); opacity: 1; }
+.field:focus { box-shadow: var(--field-focus-fx); }
+.field:disabled { opacity: .55; }
+.field:-webkit-autofill {
+  -webkit-text-fill-color: var(--field-text);
+  box-shadow: 0 0 0 1000px rgb(13 14 25) inset, var(--field-fx);
+}
+/* Le champ « Trouver ou commencer une conversation » est un bouton qui ressemble à un champ */
+.field-btn { color: var(--field-ph); cursor: pointer; }
+.field-btn:hover { color: var(--field-text); }
+
+.switch { position: relative; display: inline-block; width: 2.75rem; height: 1.5rem; flex-shrink: 0; }
+.switch > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.switch-track {
+  position: absolute; inset: 0; border-radius: 9999px;
+  background: var(--sw-off); box-shadow: var(--sw-off-fx);
+  transition: background .2s, box-shadow .2s;
+}
+.switch-track::after {
+  content: ""; position: absolute; top: .1875rem; left: .1875rem;
+  width: 1.125rem; height: 1.125rem; border-radius: 9999px;
+  background: var(--sw-knob); box-shadow: var(--sw-knob-fx);
+  transition: transform .2s;
+}
+.switch > input:checked + .switch-track { background: var(--sw-on); box-shadow: var(--sw-on-fx); }
+.switch > input:checked + .switch-track::after { transform: translateX(1.25rem); }
+.switch > input:focus-visible + .switch-track { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
 
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes fx-pop     { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes fx-glow {
-  0%, 100% { box-shadow: 0 0 10px rgba(122, 92, 240, .35); }
-  50%      { box-shadow: 0 0 22px rgba(122, 92, 240, .65); }
-}
-@keyframes fx-shift {
-  0%   { background-position: 0% 50%; }
-  50%  { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
+  0%, 100% { box-shadow: 0 0 10px rgb(var(--c-accent) / .35), inset 0 0 0 1px var(--edge-accent); }
+  50%      { box-shadow: 0 0 22px rgb(var(--c-accent) / .70), inset 0 0 0 1px var(--edge-accent); }
 }
 
 .fx-enter   { animation: fx-fade-up .22s ease-out; }
 .fx-message { animation: fx-fade-up .18s ease-out; }
-dialog[open]            { animation: fx-pop .16s ease-out; }
-dialog[open]::backdrop  { animation: fx-fade .16s ease-out; }
-#ctx:not(.hidden)       { animation: fx-pop .12s ease-out; }
-#auth-form              { animation: fx-fade-up .4s ease-out; }
+dialog[open]           { animation: fx-pop .16s ease-out; }
+dialog[open]::backdrop { animation: fx-fade .16s ease-out; }
+#ctx:not(.hidden)      { animation: fx-pop .12s ease-out; }
+#auth-form             { animation: fx-fade-up .4s ease-out; }
 
 /* Le bouton Arcane brille doucement quand l'accueil est actif */
 #btn-home[data-active="true"] { animation: fx-glow 3.2s ease-in-out infinite; }
-html[data-gradients="on"] #btn-home[data-active="true"] {
-  background-size: 200% 200%;
-  animation: fx-glow 3.2s ease-in-out infinite, fx-shift 6s ease infinite;
-}
 
 /* Animations désactivées : on coupe tout (transitions Tailwind comprises) */
 html[data-animations="off"] *,

@@ -3,9 +3,12 @@
   "private": true,
   "scripts": {
     "css": "tailwindcss -i ./client/input.css -o ./client/output.css --watch",
-    "css:build": "tailwindcss -i ./client/input.css -o ./client/output.css --minify"
+    "css:build": "tailwindcss -i ./client/input.css -o ./client/output.css --minify",
+    "icons": "node scripts/copy-icons.js",
+    "postinstall": "node scripts/copy-icons.js"
   },
   "devDependencies": {
+    "@phosphor-icons/web": "^2.1.0",
     "tailwindcss": "^3.4.17"
   }
 }
