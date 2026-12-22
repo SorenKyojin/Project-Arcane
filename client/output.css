@@ -554,6 +554,10 @@ video {
   display: none;
 }
 
+.pointer-events-none {
+  pointer-events: none;
+}
+
 .invisible {
   visibility: hidden;
 }
@@ -574,12 +578,20 @@ video {
   bottom: -0.125rem;
 }
 
+.-bottom-1 {
+  bottom: -0.25rem;
+}
+
 .-right-0\.5 {
   right: -0.125rem;
 }
 
 .left-0 {
   left: 0px;
+}
+
+.right-2 {
+  right: 0.5rem;
 }
 
 .top-1\/2 {
@@ -601,6 +613,10 @@ video {
 
 .mb-2 {
   margin-bottom: 0.5rem;
+}
+
+.ml-1\.5 {
+  margin-left: 0.375rem;
 }
 
 .ml-auto {
@@ -687,6 +703,10 @@ video {
   height: 2rem;
 }
 
+.h-9 {
+  height: 2.25rem;
+}
+
 .h-\[52px\] {
   height: 52px;
 }
@@ -751,6 +771,10 @@ video {
   width: 2rem;
 }
 
+.w-9 {
+  width: 2.25rem;
+}
+
 .w-96 {
   width: 24rem;
 }
@@ -779,12 +803,20 @@ video {
   min-width: 0px;
 }
 
+.min-w-\[1\.25rem\] {
+  min-width: 1.25rem;
+}
+
 .max-w-\[92vw\] {
   max-width: 92vw;
 }
 
 .max-w-sm {
   max-width: 24rem;
+}
+
+.max-w-xl {
+  max-width: 36rem;
 }
 
 .flex-1 {
@@ -946,6 +978,11 @@ video {
   border-color: rgb(var(--c-bad) / var(--tw-border-opacity, 1));
 }
 
+.border-chat {
+  --tw-border-opacity: 1;
+  border-color: rgb(var(--c-chat) / var(--tw-border-opacity, 1));
+}
+
 .border-line {
   border-color: var(--c-line);
 }
@@ -955,9 +992,19 @@ video {
   border-color: rgb(var(--c-panel) / var(--tw-border-opacity, 1));
 }
 
+.border-side {
+  --tw-border-opacity: 1;
+  border-color: rgb(var(--c-side) / var(--tw-border-opacity, 1));
+}
+
 .bg-accent {
   --tw-bg-opacity: 1;
   background-color: rgb(var(--c-accent) / var(--tw-bg-opacity, 1));
+}
+
+.bg-bad {
+  --tw-bg-opacity: 1;
+  background-color: rgb(var(--c-bad) / var(--tw-bg-opacity, 1));
 }
 
 .bg-chat {
@@ -981,6 +1028,11 @@ video {
 .bg-menu {
   --tw-bg-opacity: 1;
   background-color: rgb(var(--c-menu) / var(--tw-bg-opacity, 1));
+}
+
+.bg-muted {
+  --tw-bg-opacity: 1;
+  background-color: rgb(var(--c-muted) / var(--tw-bg-opacity, 1));
 }
 
 .bg-ok {
@@ -1015,6 +1067,10 @@ video {
   padding: 0.625rem;
 }
 
+.p-3 {
+  padding: 0.75rem;
+}
+
 .p-4 {
   padding: 1rem;
 }
@@ -1027,6 +1083,16 @@ video {
   padding: 2rem;
 }
 
+.px-1 {
+  padding-left: 0.25rem;
+  padding-right: 0.25rem;
+}
+
+.px-1\.5 {
+  padding-left: 0.375rem;
+  padding-right: 0.375rem;
+}
+
 .px-2 {
   padding-left: 0.5rem;
   padding-right: 0.5rem;
@@ -1035,6 +1101,11 @@ video {
 .px-2\.5 {
   padding-left: 0.625rem;
   padding-right: 0.625rem;
+}
+
+.px-3 {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
 }
 
 .px-4 {
@@ -1055,6 +1126,11 @@ video {
 .py-1\.5 {
   padding-top: 0.375rem;
   padding-bottom: 0.375rem;
+}
+
+.py-16 {
+  padding-top: 4rem;
+  padding-bottom: 4rem;
 }
 
 .py-2 {
@@ -1147,6 +1223,10 @@ video {
   font-weight: 500;
 }
 
+.font-normal {
+  font-weight: 400;
+}
+
 .font-semibold {
   font-weight: 600;
 }
@@ -1220,8 +1300,17 @@ video {
   --tw-ring-color: rgb(var(--c-accent) / var(--tw-ring-opacity, 1));
 }
 
+.ring-rail {
+  --tw-ring-opacity: 1;
+  --tw-ring-color: rgb(var(--c-rail) / var(--tw-ring-opacity, 1));
+}
+
 .blur {
   --tw-blur: blur(8px);
+  filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
+}
+
+.filter {
   filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
 }
 
@@ -1235,6 +1324,10 @@ video {
   transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   transition-duration: 150ms;
+}
+
+.first\:mt-0:first-child {
+  margin-top: 0px;
 }
 
 .hover\:rounded-xl:hover {
@@ -1264,9 +1357,19 @@ video {
   background-color: rgb(var(--c-ok) / var(--tw-bg-opacity, 1));
 }
 
+.hover\:text-bad:hover {
+  --tw-text-opacity: 1;
+  color: rgb(var(--c-bad) / var(--tw-text-opacity, 1));
+}
+
 .hover\:text-hi:hover {
   --tw-text-opacity: 1;
   color: rgb(var(--c-hi) / var(--tw-text-opacity, 1));
+}
+
+.hover\:text-ok:hover {
+  --tw-text-opacity: 1;
+  color: rgb(var(--c-ok) / var(--tw-text-opacity, 1));
 }
 
 .hover\:text-on:hover {

@@ -21,15 +21,19 @@
     </symbol>
   </svg>
 
-  <!-- Écran de connexion -->
+  <!-- Écran de connexion / inscription -->
   <main id="auth" class="h-full flex items-center justify-center bg-rail">
     <form id="auth-form" class="w-96 max-w-[92vw] rounded-md bg-chat p-8 space-y-4">
-      <h1 class="text-2xl font-semibold text-center text-hi">Content de te revoir</h1>
+      <h1 id="auth-title" class="text-2xl font-semibold text-center text-hi">Content de te revoir</h1>
       <label class="block text-xs font-semibold text-muted">Serveur
         <input id="server" class="field mt-1 w-full rounded p-2.5 outline-none" placeholder="http://localhost:3000" />
       </label>
-      <label class="block text-xs font-semibold text-muted">Nom d'utilisateur
+      <label class="block text-xs font-semibold text-muted"><span id="username-label">Pseudo ou identifiant (pseudo#discriminant)</span>
         <input id="username" required class="field mt-1 w-full rounded p-2.5 outline-none" />
+      </label>
+      <label id="disc-label" class="hidden block text-xs font-semibold text-muted">Discriminant (facultatif)
+        <input id="discriminator" maxlength="5" autocomplete="off" placeholder="ex. 1234" class="field mt-1 w-full rounded p-2.5 outline-none" />
+        <span class="mt-1 block font-normal">3 à 5 lettres ou chiffres. Laissé vide, un nombre à 4 chiffres t'est attribué.</span>
       </label>
       <label class="block text-xs font-semibold text-muted">Mot de passe
         <input id="password" type="password" required minlength="8" class="field mt-1 w-full rounded p-2.5 outline-none" />
@@ -50,6 +54,7 @@
         <button id="btn-home" title="Arcane — Messages privés" class="h-12 w-12 shrink-0 flex items-center justify-center rounded-3xl bg-chat text-text transition-all">
           <svg class="h-7 w-7" aria-hidden="true"><use href="#logo" /></svg>
         </button>
+        <span id="home-badge" class="pointer-events-none absolute -bottom-1 right-2 hidden min-w-[1.25rem] rounded-full bg-bad px-1 text-center text-xs font-bold text-on ring-2 ring-rail"></span>
       </div>
       <div class="h-0.5 w-8 shrink-0 rounded bg-hov"></div>
       <div id="guild-list" class="flex w-full flex-col items-center gap-2"></div>
@@ -83,14 +88,13 @@
           <button id="nav-friends" class="flex w-full items-center gap-3 rounded bg-hov px-2 py-2.5 text-hi">
             <i class="ph-fill ph-users text-2xl"></i>
             <span class="font-medium">Amis</span>
+            <span id="nav-friends-badge" class="ml-auto hidden rounded-full bg-bad px-1.5 text-xs font-semibold text-on"></span>
           </button>
           <div class="flex items-center justify-between px-2 pt-4 pb-1">
             <p class="text-xs font-semibold text-muted">Messages privés</p>
             <button id="btn-new-dm" title="Créer un MP" class="text-muted transition-colors hover:text-hi"><i class="ph ph-plus text-lg"></i></button>
           </div>
-          <div id="dm-list" class="space-y-0.5">
-            <p class="px-2 py-1 text-xs text-muted">Aucune conversation pour l'instant.</p>
-          </div>
+          <div id="dm-list" class="space-y-0.5"></div>
         </div>
       </div>
 
@@ -101,7 +105,7 @@
         </div>
         <div class="min-w-0 leading-tight">
           <div id="me-name" class="truncate text-sm font-medium text-hi"></div>
-          <div class="text-xs text-muted">En ligne</div>
+          <div id="me-sub" class="text-xs text-muted"></div>
         </div>
         <button id="btn-settings" title="Paramètres utilisateur" class="ml-auto rounded p-1.5 text-muted transition-colors hover:bg-hov hover:text-hi">
           <i class="ph ph-gear text-xl"></i>
@@ -120,33 +124,52 @@
       </form>
     </section>
 
-    <!-- Zone principale : accueil (amis / messages privés) -->
+    <!-- Zone principale : accueil (amis ou message privé) -->
     <section id="pane-home" class="only-home flex-1 min-w-0 flex flex-col">
-      <header class="h-12 px-4 flex items-center gap-4 border-b border-line shadow-sm">
-        <div class="flex items-center gap-2 font-semibold text-hi">
-          <i class="ph-fill ph-users text-2xl text-muted"></i>
-          Amis
+
+      <!-- Amis -->
+      <div id="friends-view" class="flex min-h-0 flex-1 flex-col">
+        <header class="h-12 px-4 flex items-center gap-4 border-b border-line shadow-sm">
+          <div class="flex items-center gap-2 font-semibold text-hi">
+            <i class="ph-fill ph-users text-2xl text-muted"></i>
+            Amis
+          </div>
+          <span class="h-6 w-px bg-hov"></span>
+          <div id="friend-tabs" class="flex items-center gap-2 text-sm"></div>
+        </header>
+        <div class="flex min-h-0 flex-1">
+          <div class="flex-1 min-w-0 overflow-y-auto p-6">
+            <div id="friends-list"></div>
+            <div id="friends-add" class="hidden max-w-xl">
+              <h2 class="text-lg font-semibold text-hi">Ajouter un ami</h2>
+              <p class="mt-1 text-sm text-muted">Tu peux ajouter un ami grâce à son identifiant : pseudo#discriminant.</p>
+              <form id="friend-form" class="mt-4 flex gap-2">
+                <input id="friend-input" autocomplete="off" placeholder="pseudo#discriminant" class="field min-w-0 flex-1 rounded-lg px-4 py-3 outline-none" />
+                <button type="submit" class="btn-primary shrink-0 rounded bg-accent px-4 py-2 text-sm font-medium text-on">Envoyer une demande d'ami</button>
+              </form>
+              <p id="friend-msg" class="mt-3 min-h-5 text-sm"></p>
+              <p class="mt-4 text-sm text-muted">Ton identifiant : <span id="my-tag-inline" class="font-semibold text-hi"></span></p>
+            </div>
+          </div>
+          <aside class="fx-aside hidden xl:block w-[360px] shrink-0 border-l border-line bg-side p-4">
+            <h3 class="text-xl font-bold text-hi">Activité en cours</h3>
+            <p class="mt-3 font-semibold text-hi">C'est calme pour l'instant...</p>
+            <p class="mt-1 text-sm text-muted">Quand un ami sera en ligne, son activité s'affichera ici.</p>
+          </aside>
         </div>
-        <span class="h-6 w-px bg-hov"></span>
-        <div id="friend-tabs" class="flex items-center gap-2 text-sm">
-          <button data-tab="online">En ligne</button>
-          <button data-tab="all">Tous</button>
-          <button data-tab="pending">En attente</button>
-          <button data-tab="blocked">Bloqué</button>
-          <button data-tab="add">Ajouter un ami</button>
-        </div>
-      </header>
-      <div class="flex min-h-0 flex-1">
-        <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <svg class="h-24 w-24 text-hov" aria-hidden="true"><use href="#logo" /></svg>
-          <p id="friends-title" class="mt-4 text-lg font-semibold text-hi"></p>
-          <p id="friends-text" class="mt-1 max-w-sm text-sm text-muted"></p>
-        </div>
-        <aside class="fx-aside hidden xl:block w-[360px] shrink-0 border-l border-line bg-side p-4">
-          <h3 class="text-xl font-bold text-hi">Activité en cours</h3>
-          <p class="mt-3 font-semibold text-hi">C'est calme pour l'instant...</p>
-          <p class="mt-1 text-sm text-muted">Quand un ami sera en ligne, son activité s'affichera ici.</p>
-        </aside>
+      </div>
+
+      <!-- Message privé -->
+      <div id="dm-view" class="hidden flex min-h-0 flex-1 flex-col">
+        <header class="h-12 px-4 flex items-center gap-3 border-b border-line shadow-sm">
+          <span id="dm-avatar" class="flex items-center"></span>
+          <span id="dm-title" class="font-semibold text-hi"></span>
+          <span id="dm-tag" class="text-sm text-muted"></span>
+        </header>
+        <div id="dm-messages" class="flex-1 overflow-y-auto py-4"></div>
+        <form id="dm-composer" class="px-4 pb-6">
+          <input id="dm-input" autocomplete="off" class="field w-full rounded-lg px-4 py-3 outline-none" />
+        </form>
       </div>
     </section>
 
@@ -163,6 +186,16 @@
         <h2 class="text-xl font-semibold text-hi">Paramètres utilisateur</h2>
         <button id="settings-x" title="Fermer" class="rounded-full p-1.5 text-muted transition-colors hover:bg-hov hover:text-hi"><i class="ph ph-x text-xl"></i></button>
       </div>
+      <section>
+        <p class="mb-2 text-xs font-semibold uppercase text-muted">Mon compte</p>
+        <div class="flex items-center justify-between gap-3 rounded-lg bg-hov2 p-3">
+          <div class="min-w-0">
+            <p class="text-xs text-muted">Ton identifiant, à partager avec tes amis</p>
+            <p id="me-tag" class="truncate font-semibold text-hi"></p>
+          </div>
+          <button id="btn-copy-tag" type="button" class="flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 text-sm text-muted transition-colors hover:bg-hov hover:text-hi"><i class="ph ph-copy"></i><span>Copier</span></button>
+        </div>
+      </section>
       <section>
         <p class="mb-2 text-xs font-semibold uppercase text-muted">Thème</p>
         <div id="theme-grid" class="grid grid-cols-2 gap-2"></div>

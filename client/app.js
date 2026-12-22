@@ -1,13 +1,17 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
 const $ = (id) => document.getElementById(id);
+const emptyFriends = () => ({ friends: [], incoming: [], outgoing: [], blocked: [] });
 const state = {
-  base: "", token: "", username: "", userId: null,
+  base: "", token: "", me: null, userId: null,
   guilds: [], guildId: null, channelId: null, unread: new Set(),
-  view: "home", tab: "online",
+  view: "home",          // "home" (amis / messages privés) ou "guild"
+  homeMode: "friends",   // "friends" ou "dm"
+  dmId: null, tab: "online",
+  friends: emptyFriends(), dms: [],
 };
 let ws = null;
-let lastAuthor = null;
 let modalHandler = null;
+let authMode = "login";
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -102,13 +106,6 @@ function serverBase() {
 }
 $("server").value = localStorage.getItem("server") || (isTauri ? "" : location.origin);
 
-function jwtSub(token) {
-  try {
-    const p = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(atob(p)).sub;
-  } catch { return null; }
-}
-
 // ---------- API ----------
 async function api(path, method = "GET", body) {
   const res = await fetch(`${state.base}/api${path}`, {
@@ -118,51 +115,88 @@ async function api(path, method = "GET", body) {
   });
   if (res.status === 401) { logout(); throw new Error("401"); }
   if (!res.ok) throw new Error(String(res.status));
+  if (res.status === 204) return null;
   return res.json();
 }
 
-// ---------- Connexion ----------
-async function auth(path) {
+// ---------- Connexion / inscription ----------
+function setAuthMode(mode) {
+  authMode = mode;
+  const login = mode === "login";
+  $("auth-title").textContent = login ? "Content de te revoir" : "Créer un compte";
+  $("username-label").textContent = login ? "Pseudo ou identifiant (pseudo#discriminant)" : "Pseudo";
+  $("disc-label").classList.toggle("hidden", login);
+  $("btn-login").textContent = login ? "Se connecter" : "Créer mon compte";
+  $("btn-register").textContent = login ? "Créer un compte" : "J'ai déjà un compte";
+  $("auth-error").textContent = "";
+}
+
+async function auth(mode) {
   $("auth-error").textContent = "";
   const base = serverBase();
   if (!base) { $("auth-error").textContent = "Indique l'adresse du serveur."; return; }
+  const body = { username: $("username").value.trim(), password: $("password").value };
+  if (mode === "register") body.discriminator = $("discriminator").value.trim();
   try {
-    const res = await fetch(`${base}/api/${path}`, {
+    const res = await fetch(`${base}/api/${mode}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: $("username").value, password: $("password").value }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
-      $("auth-error").textContent = { 401: "Identifiants incorrects.", 409: "Ce nom est déjà pris.", 400: "Nom ou mot de passe invalide (8 caractères minimum)." }[res.status] || "Erreur serveur.";
+      const errors = mode === "login"
+        ? { 401: "Identifiants incorrects.", 409: "Plusieurs comptes portent ce pseudo : saisis pseudo#discriminant." }
+        : { 409: "Ce pseudo existe déjà avec ce discriminant.", 400: "Pseudo (2 à 32 caractères, sans #), discriminant (3 à 5 lettres ou chiffres) ou mot de passe (8 caractères minimum) invalide." };
+      $("auth-error").textContent = errors[res.status] || "Erreur serveur.";
       return;
     }
-    const { token, username } = await res.json();
+    const { token } = await res.json();
     localStorage.setItem("server", base);
     localStorage.setItem("token", token);
-    localStorage.setItem("username", username);
-    start(base, token, username);
+    start(base, token, { welcome: mode === "register" });
   } catch {
     $("auth-error").textContent = "Serveur injoignable.";
   }
 }
 
-async function start(base, token, username) {
-  Object.assign(state, { base, token, username, userId: jwtSub(token), guilds: [], guildId: null, channelId: null });
+async function start(base, token, opts = {}) {
+  Object.assign(state, {
+    base, token, me: null, userId: null, guilds: [], guildId: null, channelId: null,
+    homeMode: "friends", dmId: null, tab: "online", friends: emptyFriends(), dms: [],
+  });
   state.unread.clear();
   connectWs();
   try {
-    state.guilds = await api("/guilds");
+    const [me, guilds] = await Promise.all([api("/me"), api("/guilds")]);
+    state.me = me;
+    state.userId = me.id;
+    state.guilds = guilds;
   } catch (e) {
     if (e.message !== "401") { disconnect(); showAuth(); $("auth-error").textContent = "Serveur injoignable."; }
     return;
   }
+  const tag = `${state.me.username}#${state.me.discriminator}`;
   $("auth").classList.add("hidden");
   $("app").classList.remove("hidden");
-  $("me-name").textContent = username;
-  $("me-avatar").textContent = username.slice(0, 1).toUpperCase();
+  $("me-name").textContent = state.me.username;
+  $("me-sub").textContent = "#" + state.me.discriminator;
+  $("me-avatar").textContent = state.me.username.slice(0, 1).toUpperCase();
+  $("me-tag").textContent = tag;
+  $("my-tag-inline").textContent = tag;
   renderGuilds();
+  renderHomeAll();
+  loadFriends();
+  loadDms();
   if (state.guilds.length) selectGuild(state.guilds[0].id);
   else showHome();
+  if (opts.welcome) {
+    ask({
+      title: "Bienvenue sur Arcane !",
+      text: `Ton identifiant est ${tag}. Partage-le avec tes amis pour qu'ils puissent t'ajouter.`,
+      input: false,
+      onSubmit: async () => null,
+    });
+  }
 }
 
 function disconnect() {
@@ -185,7 +219,14 @@ function logout() {
 function connectWs(isRetry = false) {
   const sock = new WebSocket(`${state.base.replace(/^http/, "ws")}/ws?token=${encodeURIComponent(state.token)}`);
   ws = sock;
-  sock.onopen = () => { if (isRetry && state.channelId) selectChannel(state.channelId); }; // rattrape les messages manqués
+  sock.onopen = () => {
+    if (!isRetry) return;
+    // rattrape ce qui a été manqué pendant la coupure
+    loadFriends();
+    loadDms();
+    if (state.channelId) selectChannel(state.channelId);
+    if (state.homeMode === "dm" && state.dmId != null) openDm(state.dmId);
+  };
   sock.onmessage = (e) => onEvent(JSON.parse(e.data));
   sock.onclose = () => {
     if (ws === sock && state.token) setTimeout(() => { if (ws === sock && state.token) connectWs(true); }, 3000);
@@ -193,18 +234,26 @@ function connectWs(isRetry = false) {
 }
 
 function onEvent(ev) {
-  if (ev.type === "message") {
-    if (ev.channel_id === state.channelId) addMessage(ev, true);
-    else { state.unread.add(ev.channel_id); renderChannels(); }
-  } else if (ev.type === "channel_created") {
-    const g = state.guilds.find((x) => x.id === ev.guild_id);
-    if (g && !g.channels.some((c) => c.id === ev.channel.id)) g.channels.push(ev.channel);
-    if (ev.guild_id === state.guildId) renderChannels();
+  switch (ev.type) {
+    case "message":
+      if (ev.channel_id === state.channelId) addMessage(ev, true);
+      else { state.unread.add(ev.channel_id); renderChannels(); }
+      break;
+    case "channel_created": {
+      const g = state.guilds.find((x) => x.id === ev.guild_id);
+      if (g && !g.channels.some((c) => c.id === ev.channel.id)) g.channels.push(ev.channel);
+      if (ev.guild_id === state.guildId) renderChannels();
+      break;
+    }
+    case "presence": setPresence(ev.user_id, ev.online); break;
+    case "friends_changed": loadFriends(); break;
+    case "dm_message": onDmMessage(ev); break;
   }
 }
 
-// ---------- Vues : accueil (messages privés) / serveur ----------
+// ---------- Vues : accueil (amis / messages privés) / serveur ----------
 const currentGuild = () => state.guilds.find((g) => g.id === state.guildId);
+const currentDm = () => state.dms.find((d) => d.id === state.dmId);
 const initials = (name) => [...name.trim()].slice(0, 2).join("").toUpperCase();
 
 function setView(v) {
@@ -218,7 +267,7 @@ function setView(v) {
 
 function showHome() {
   setView("home");
-  renderFriends();
+  renderHomeAll();
 }
 
 function renderHome() {
@@ -231,28 +280,266 @@ function renderHome() {
     (active ? "h-10" : "h-0 group-hover:h-5");
 }
 
-const TABS = {
-  online: ["Personne n'est en ligne pour l'instant.", "Tes amis connectés apparaîtront ici."],
-  all: ["Tu n'as pas encore d'amis.", "Le système d'amis arrive à la prochaine étape."],
-  pending: ["Aucune demande d'ami en attente.", "Les demandes envoyées et reçues apparaîtront ici."],
-  blocked: ["Tu n'as bloqué personne.", ""],
-  add: ["Ajouter un ami", "Tu pourras bientôt ajouter des amis avec leur nom d'utilisateur."],
+function renderHomeAll() {
+  renderHome();
+  renderHomeSidebar();
+  renderHomePane();
+  updateBadge();
+}
+
+/** Pastille rouge sur le bouton Arcane : demandes d'amis reçues + messages privés non lus. */
+function updateBadge() {
+  const total = state.friends.incoming.length + state.dms.reduce((n, d) => n + d.unread, 0);
+  const badge = $("home-badge");
+  badge.textContent = total > 99 ? "99+" : String(total);
+  badge.classList.toggle("hidden", total === 0);
+}
+
+/** Avatar rond avec pastille de présence. */
+function avatar(u, size, border) {
+  const wrap = el("div", "relative shrink-0 " + size);
+  wrap.append(
+    el("div", "flex h-full w-full items-center justify-center rounded-full bg-accent text-sm font-medium text-on", u.username.slice(0, 1).toUpperCase()),
+    el("span", `absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${border} ` + (u.online ? "bg-ok" : "bg-muted")),
+  );
+  return wrap;
+}
+
+// ----- Colonne latérale de l'accueil : Amis + liste des messages privés -----
+function renderHomeSidebar() {
+  const on = state.homeMode === "friends";
+  $("nav-friends").className = "flex w-full items-center gap-3 rounded px-2 py-2.5 transition-colors " +
+    (on ? "bg-hov text-hi" : "text-muted hover:bg-hov2 hover:text-text");
+  const pending = state.friends.incoming.length;
+  $("nav-friends-badge").textContent = String(pending);
+  $("nav-friends-badge").classList.toggle("hidden", pending === 0);
+
+  const list = $("dm-list");
+  list.replaceChildren();
+  if (!state.dms.length) {
+    list.append(el("p", "px-2 py-1 text-xs text-muted", "Aucune conversation pour l'instant."));
+    return;
+  }
+  for (const dm of state.dms) {
+    const active = state.homeMode === "dm" && state.dmId === dm.id;
+    const b = el("button", "flex w-full items-center gap-3 rounded px-2 py-1.5 text-left transition-colors " +
+      (active ? "bg-hov text-hi" : dm.unread ? "text-hi hover:bg-hov2" : "text-muted hover:bg-hov2 hover:text-text"));
+    b.append(
+      avatar(dm.user, "h-8 w-8", "border-side"),
+      el("span", "min-w-0 flex-1 truncate " + (dm.unread ? "font-semibold" : ""), dm.user.username),
+    );
+    if (dm.unread) b.append(el("span", "rounded-full bg-bad px-1.5 text-xs font-semibold text-on", dm.unread > 99 ? "99+" : String(dm.unread)));
+    b.onclick = () => openDm(dm.id);
+    list.append(b);
+  }
+}
+
+// ----- Zone principale de l'accueil : amis ou conversation -----
+function renderHomePane() {
+  const dm = state.homeMode === "dm" ? currentDm() : null;
+  if (state.homeMode === "dm" && !dm) state.homeMode = "friends";
+  $("friends-view").classList.toggle("hidden", !!dm);
+  $("dm-view").classList.toggle("hidden", !dm);
+  if (dm) {
+    $("dm-avatar").replaceChildren(avatar(dm.user, "h-7 w-7", "border-chat"));
+    $("dm-title").textContent = dm.user.username;
+    $("dm-tag").textContent = "#" + dm.user.discriminator;
+    $("dm-input").placeholder = `Envoyer un message à @${dm.user.username}`;
+  } else {
+    renderFriendsView();
+  }
+}
+
+const FRIEND_TABS = [["online", "En ligne"], ["all", "Tous"], ["pending", "En attente"], ["blocked", "Bloqué"], ["add", "Ajouter un ami"]];
+
+function renderFriendsView() {
+  const tabs = $("friend-tabs");
+  tabs.replaceChildren();
+  for (const [id, label] of FRIEND_TABS) {
+    const on = state.tab === id;
+    const cls = id === "add"
+      ? "inline-flex items-center rounded px-2 py-0.5 text-sm font-medium transition-colors " + (on ? "text-ok" : "bg-ok text-on hover:brightness-110")
+      : "inline-flex items-center rounded px-2 py-0.5 text-sm transition-colors " + (on ? "bg-hov text-hi" : "text-muted hover:bg-hov2 hover:text-text");
+    const b = el("button", cls, label);
+    if (id === "pending" && state.friends.incoming.length) {
+      b.append(el("span", "ml-1.5 rounded-full bg-bad px-1.5 text-xs font-semibold text-on", String(state.friends.incoming.length)));
+    }
+    b.onclick = () => { state.tab = id; renderFriendsView(); };
+    tabs.append(b);
+  }
+
+  const adding = state.tab === "add";
+  $("friends-add").classList.toggle("hidden", !adding);
+  $("friends-list").classList.toggle("hidden", adding);
+  if (!adding) renderFriendsList();
+}
+
+function iconBtn(icon, title, onClick, tone) {
+  const b = el("button", "flex h-9 w-9 items-center justify-center rounded-full bg-side text-muted transition-colors " +
+    (tone === "bad" ? "hover:text-bad" : tone === "ok" ? "hover:text-ok" : "hover:text-hi"));
+  b.title = title;
+  b.append(el("i", `ph ${icon} text-lg`));
+  b.onclick = onClick;
+  return b;
+}
+
+function userRow(u, status, actions) {
+  const row = el("div", "flex items-center gap-3 border-t border-line px-2 py-2.5 transition-colors hover:bg-hov2");
+  const info = el("div", "min-w-0 flex-1");
+  const name = el("div", "truncate");
+  name.append(el("span", "font-semibold text-hi", u.username), el("span", "text-sm text-muted", "#" + u.discriminator));
+  info.append(name, el("div", "text-xs text-muted", status));
+  const acts = el("div", "flex gap-2");
+  actions.forEach(([icon, title, fn, tone]) => acts.append(iconBtn(icon, title, fn, tone)));
+  row.append(avatar(u, "h-10 w-10", "border-chat"), info, acts);
+  return row;
+}
+
+async function friendAction(fn) {
+  try { await fn(); } catch { /* erreur déjà gérée (401) ou réseau */ }
+  loadFriends();
+}
+
+function renderFriendsList() {
+  const f = state.friends;
+  const byName = (a, b) => a.username.localeCompare(b.username);
+  const sortedFriends = [...f.friends].sort((a, b) => (b.online - a.online) || byName(a, b));
+  const friendActions = (u) => [
+    ["ph-chat-circle", "Envoyer un message", () => openDmWith({ user_id: u.id })],
+    ["ph-user-minus", "Retirer des amis", () => friendAction(() => api(`/friends/${u.id}`, "DELETE")), "bad"],
+    ["ph-prohibit", "Bloquer", () => friendAction(() => api(`/friends/${u.id}/block`, "POST")), "bad"],
+  ];
+  let sections = [];
+  let empty = ["", ""];
+  switch (state.tab) {
+    case "online": {
+      const users = sortedFriends.filter((u) => u.online);
+      sections = [["En ligne", users, (u) => userRow(u, "En ligne", friendActions(u))]];
+      empty = ["Personne n'est en ligne pour l'instant.", "Tes amis connectés apparaîtront ici."];
+      break;
+    }
+    case "all":
+      sections = [["Tous les amis", sortedFriends, (u) => userRow(u, u.online ? "En ligne" : "Hors ligne", friendActions(u))]];
+      empty = ["Tu n'as pas encore d'amis.", "Ajoute-en grâce à leur identifiant, dans l'onglet « Ajouter un ami »."];
+      break;
+    case "pending":
+      sections = [
+        ["Demandes reçues", f.incoming, (u) => userRow(u, "Demande d'ami reçue", [
+          ["ph-check", "Accepter", () => friendAction(() => api(`/friends/${u.id}/accept`, "POST")), "ok"],
+          ["ph-x", "Refuser", () => friendAction(() => api(`/friends/${u.id}`, "DELETE")), "bad"],
+        ])],
+        ["Demandes envoyées", f.outgoing, (u) => userRow(u, "Demande d'ami envoyée", [
+          ["ph-x", "Annuler la demande", () => friendAction(() => api(`/friends/${u.id}`, "DELETE")), "bad"],
+        ])],
+      ];
+      empty = ["Aucune demande d'ami en attente.", "Les demandes envoyées et reçues apparaîtront ici."];
+      break;
+    case "blocked":
+      sections = [["Bloqués", f.blocked, (u) => userRow(u, "Bloqué", [
+        ["ph-lock-open", "Débloquer", () => friendAction(() => api(`/friends/${u.id}`, "DELETE")), "ok"],
+      ])]];
+      empty = ["Tu n'as bloqué personne.", ""];
+      break;
+  }
+
+  const box = $("friends-list");
+  box.replaceChildren();
+  let any = false;
+  for (const [title, users, render] of sections) {
+    if (!users.length) continue;
+    any = true;
+    box.append(el("p", "mb-2 mt-4 text-xs font-semibold text-muted first:mt-0", `${title} — ${users.length}`));
+    users.forEach((u) => box.append(render(u)));
+  }
+  if (!any) {
+    const wrap = el("div", "flex flex-col items-center justify-center py-16 text-center");
+    wrap.innerHTML = '<svg class="h-24 w-24 text-hov" aria-hidden="true"><use href="#logo" /></svg>'; // contenu statique
+    wrap.append(el("p", "mt-4 text-lg font-semibold text-hi", empty[0]));
+    if (empty[1]) wrap.append(el("p", "mt-1 max-w-sm text-sm text-muted", empty[1]));
+    box.append(wrap);
+  }
+}
+
+// ---------- Amis : chargement, présence ----------
+async function loadFriends() {
+  try { state.friends = await api("/friends"); } catch { return; }
+  renderHomeAll();
+}
+
+function setPresence(uid, online) {
+  const upd = (u) => { if (u.id === uid) u.online = online; };
+  Object.values(state.friends).forEach((list) => list.forEach(upd));
+  state.dms.forEach((d) => upd(d.user));
+  renderHomeAll();
+}
+
+// ---------- Messages privés ----------
+const sortDms = () => state.dms.sort((a, b) => b.last_ts - a.last_ts);
+
+async function loadDms() {
+  try { state.dms = await api("/dms"); } catch { return; }
+  renderHomeAll();
+}
+
+function upsertDm(dm) {
+  const i = state.dms.findIndex((d) => d.id === dm.id);
+  if (i >= 0) state.dms[i] = dm; else state.dms.push(dm);
+  sortDms();
+}
+
+const DM_ERRORS = {
+  400: "Identifiant invalide. Format : pseudo#discriminant.",
+  403: "Tu ne peux pas écrire à cette personne (il faut être amis ou partager un serveur, et ne pas être bloqué).",
+  404: "Aucun utilisateur trouvé avec cet identifiant.",
 };
 
-function renderFriends() {
-  document.querySelectorAll("#friend-tabs [data-tab]").forEach((b) => {
-    const on = b.dataset.tab === state.tab;
-    if (b.dataset.tab === "add") {
-      b.className = "rounded px-2 py-0.5 text-sm font-medium transition-colors " +
-        (on ? "text-ok" : "bg-ok text-on hover:brightness-110");
-    } else {
-      b.className = "rounded px-2 py-0.5 text-sm transition-colors " +
-        (on ? "bg-hov text-hi" : "text-muted hover:bg-hov2 hover:text-text");
-    }
-  });
-  const [title, text] = TABS[state.tab];
-  $("friends-title").textContent = title;
-  $("friends-text").textContent = text;
+/** Ouvre (ou crée) une conversation. Renvoie un message d'erreur, ou null en cas de succès. */
+async function openDmWith({ user_id, tag }) {
+  try {
+    const dm = await api("/dms", "POST", user_id != null ? { user_id } : { tag });
+    upsertDm(dm);
+    await openDm(dm.id);
+    return null;
+  } catch (e) {
+    return DM_ERRORS[e.message] || "Impossible d'ouvrir la conversation.";
+  }
+}
+
+async function openDm(id) {
+  state.homeMode = "dm";
+  state.dmId = id;
+  const dm = currentDm();
+  if (dm) dm.unread = 0;
+  setView("home");
+  renderHomeAll();
+  const box = $("dm-messages");
+  box.replaceChildren();
+  delete box.dataset.last;
+  try {
+    const msgs = await api(`/dms/${id}/messages`);
+    if (state.dmId !== id) return; // l'utilisateur a changé de conversation entre-temps
+    msgs.forEach((m) => addMessage(m, false, box));
+    box.scrollTop = box.scrollHeight;
+    animateIn(box);
+    api(`/dms/${id}/read`, "POST").catch(() => {});
+  } catch { /* erreur déjà gérée (401) ou réseau */ }
+  $("dm-input").focus();
+}
+
+function onDmMessage(ev) {
+  const dm = state.dms.find((d) => d.id === ev.dm_id);
+  if (!dm) { loadDms(); return; } // nouvelle conversation : le message est déjà dans l'historique
+  dm.last_ts = ev.ts;
+  const viewing = state.view === "home" && state.homeMode === "dm" && state.dmId === dm.id;
+  const mine = ev.author_id === state.userId;
+  if (viewing) {
+    addMessage(ev, true, $("dm-messages"));
+    if (!mine && document.hasFocus()) api(`/dms/${dm.id}/read`, "POST").catch(() => {});
+  } else if (!mine) {
+    dm.unread += 1;
+  }
+  sortDms();
+  renderHomeAll();
 }
 
 // ---------- Rendu : serveurs et salons ----------
@@ -321,7 +608,7 @@ async function selectChannel(id) {
   $("input").placeholder = `Envoyer un message dans #${c.name}`;
   const box = $("messages");
   box.replaceChildren();
-  lastAuthor = null;
+  delete box.dataset.last;
   try {
     const msgs = await api(`/channels/${id}/messages`);
     if (state.channelId !== id) return; // l'utilisateur a changé de salon entre-temps
@@ -331,10 +618,11 @@ async function selectChannel(id) {
   } catch { /* erreur déjà gérée (401) ou réseau */ }
 }
 
-function addMessage({ author, content, ts }, live = false) {
-  const box = $("messages");
+/** Ajoute un message dans un conteneur (salon par défaut, ou conversation privée). */
+function addMessage({ author, author_id, content, ts }, live = false, box = $("messages")) {
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 80;
-  const grouped = author === lastAuthor;
+  const key = String(author_id ?? author);
+  const grouped = box.dataset.last === key;
   const row = el("div", (live ? "fx-message " : "") + "flex gap-4 px-4 transition-colors hover:bg-hov2 " + (grouped ? "py-0.5" : "mt-4 py-0.5"));
 
   const left = el("div", "w-10 shrink-0");
@@ -356,7 +644,7 @@ function addMessage({ author, content, ts }, live = false) {
 
   row.append(left, body);
   box.append(row);
-  lastAuthor = author;
+  box.dataset.last = key;
   if (stick) box.scrollTop = box.scrollHeight;
 }
 
@@ -391,12 +679,13 @@ $("modal-form").addEventListener("submit", async (e) => {
   else $("modal").close();
 });
 
-function comingSoon(title) {
+function openFind() {
   ask({
-    title,
-    text: "Cette fonction arrive avec les messages privés et le système d'amis, à la prochaine étape.",
-    input: false,
-    onSubmit: async () => null,
+    title: "Trouver ou commencer une conversation",
+    text: "Saisis l'identifiant de la personne (pseudo#discriminant). Il faut être amis ou partager un serveur.",
+    placeholder: "pseudo#discriminant",
+    ok: "Ouvrir",
+    onSubmit: async (tag) => (tag ? openDmWith({ tag }) : "Saisis un identifiant."),
   });
 }
 
@@ -493,23 +782,47 @@ $("settings-close").addEventListener("click", () => $("settings").close());
 $("settings-x").addEventListener("click", () => $("settings").close());
 $("fx-animations").addEventListener("change", (e) => { fx.animations = e.target.checked; applyFx(); });
 $("btn-logout").addEventListener("click", () => { $("settings").close(); logout(); });
+$("btn-copy-tag").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("me-tag").textContent); } catch { return; }
+  const label = $("btn-copy-tag").querySelector("span");
+  label.textContent = "Copié";
+  setTimeout(() => { label.textContent = "Copier"; }, 1500);
+});
 
 // ---------- Événements d'interface ----------
-$("auth-form").addEventListener("submit", (e) => { e.preventDefault(); auth("login"); });
-$("btn-register").addEventListener("click", () => auth("register"));
+$("auth-form").addEventListener("submit", (e) => { e.preventDefault(); auth(authMode); });
+$("btn-register").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
 $("btn-home").addEventListener("click", showHome);
 $("btn-add-guild").addEventListener("click", openCreateGuild);
 $("btn-add-channel").addEventListener("click", openCreateChannel);
 $("btn-invite").addEventListener("click", openInvite);
-$("btn-find").addEventListener("click", () => comingSoon("Trouver ou commencer une conversation"));
-$("btn-new-dm").addEventListener("click", () => comingSoon("Créer un message privé"));
-$("nav-friends").addEventListener("click", () => { state.tab = "online"; renderFriends(); });
-$("friend-tabs").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-tab]");
-  if (!b) return;
-  state.tab = b.dataset.tab;
-  renderFriends();
+$("btn-find").addEventListener("click", openFind);
+$("btn-new-dm").addEventListener("click", openFind);
+$("nav-friends").addEventListener("click", () => { state.homeMode = "friends"; state.dmId = null; renderHomeAll(); });
+
+$("friend-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const tag = $("friend-input").value.trim();
+  const msg = $("friend-msg");
+  if (!tag) return;
+  const errors = {
+    400: "Identifiant invalide. Format : pseudo#discriminant.",
+    403: "Tu as bloqué cette personne : débloque-la d'abord.",
+    404: "Aucun utilisateur trouvé avec cet identifiant.",
+    409: "Demande déjà envoyée, ou vous êtes déjà amis.",
+  };
+  try {
+    await api("/friend-requests", "POST", { tag });
+    msg.className = "mt-3 min-h-5 text-sm text-ok";
+    msg.textContent = `Demande d'ami envoyée à ${tag}.`;
+    $("friend-input").value = "";
+    loadFriends();
+  } catch (err) {
+    msg.className = "mt-3 min-h-5 text-sm text-bad";
+    msg.textContent = errors[err.message] || "Impossible d'envoyer la demande.";
+  }
 });
+
 $("composer").addEventListener("submit", (e) => {
   e.preventDefault();
   const v = $("input").value.trim();
@@ -518,10 +831,26 @@ $("composer").addEventListener("submit", (e) => {
   $("input").value = "";
 });
 
+$("dm-composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("dm-input").value.trim();
+  if (!v || state.dmId == null || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ dm_id: state.dmId, content: v }));
+  $("dm-input").value = "";
+});
+
+// Au retour sur la fenêtre, la conversation affichée est marquée comme lue
+window.addEventListener("focus", () => {
+  if (state.token && state.view === "home" && state.homeMode === "dm" && state.dmId != null) {
+    const dm = currentDm();
+    if (dm && dm.unread) { dm.unread = 0; renderHomeAll(); }
+    api(`/dms/${state.dmId}/read`, "POST").catch(() => {});
+  }
+});
+
 // ---------- Démarrage ----------
 applyFx(false);
-renderHome();
-renderFriends();
+renderHomeAll();
 // Reconnexion automatique si un jeton est déjà stocké
-const t = localStorage.getItem("token"), u = localStorage.getItem("username"), s = localStorage.getItem("server");
-if (t && u && s) start(s, t, u);
+const savedToken = localStorage.getItem("token"), savedServer = localStorage.getItem("server");
+if (savedToken && savedServer) start(savedServer, savedToken);
