@@ -208,18 +208,25 @@
         </label>
         <p class="mt-1 text-xs text-muted">Astuce : fais un clic droit sur le bouton Arcane pour changer de thème ou couper les animations rapidement.</p>
       </section>
-      <div class="mt-4 space-y-3 border-t border-line pt-4">
-        <div class="flex items-center justify-between">
-          <label for="notify-sound-enabled" class="text-sm font-medium text-hi">Sons de notification</label>
-          <input id="notify-sound-enabled" type="checkbox" class="h-4 w-4 accent-accent" />
+      <section>
+        <p class="mb-1 text-xs font-semibold uppercase text-muted">Notifications</p>
+        <label class="flex cursor-pointer items-center justify-between py-2">
+          <span><span class="block font-medium text-hi">Sons de notification</span><span class="block text-xs text-muted">Messages privés, mentions, demandes d'ami acceptées.</span></span>
+          <span class="switch"><input id="notify-sound-enabled" type="checkbox" /><span class="switch-track"></span></span>
+        </label>
+        <div class="flex items-center gap-2 pb-2">
+          <div class="relative flex-1">
+            <select id="notify-sound-select" class="field w-full appearance-none rounded px-3 py-2 pr-9 text-sm outline-none"></select>
+            <i class="ph ph-caret-down pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted"></i>
+          </div>
+          <button id="btn-test-notify" type="button" class="flex shrink-0 items-center gap-1.5 rounded bg-hov2 px-3 py-2 text-sm text-hi transition-colors hover:bg-hov"><i class="ph ph-play"></i>Tester</button>
         </div>
-        <div class="flex items-center gap-2">
-          <select id="notify-sound-select" class="flex-1 rounded bg-side px-3 py-2 text-sm text-hi"></select>
-          <button id="btn-test-notify" type="button" class="rounded bg-hov px-3 py-2 text-sm text-hi hover:bg-hov2">
-            Tester
-          </button>
-        </div>
-      </div>
+        <label class="flex cursor-pointer items-center justify-between py-2">
+          <span><span class="block font-medium text-hi">Notifications du bureau</span><span id="desktop-notify-status" class="block text-xs text-muted"></span></span>
+          <span class="switch"><input id="notify-desktop-enabled" type="checkbox" /><span class="switch-track"></span></span>
+        </label>
+        <button id="btn-test-desktop" type="button" class="flex items-center gap-1.5 rounded bg-hov2 px-3 py-2 text-sm text-hi transition-colors hover:bg-hov disabled:opacity-50"><i class="ph ph-bell-ringing"></i>Envoyer une notification de test</button>
+      </section>
       <div class="flex items-center justify-between border-t border-line pt-4">
         <button id="btn-logout" class="flex items-center gap-2 rounded border border-bad px-4 py-2 text-sm text-bad transition-colors hover:bg-bad hover:text-on"><i class="ph ph-sign-out text-base"></i>Se déconnecter</button>
         <button id="settings-close" class="btn-primary rounded bg-accent px-4 py-2 text-sm font-medium text-on">Fermer</button>

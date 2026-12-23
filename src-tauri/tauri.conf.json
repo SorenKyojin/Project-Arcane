@@ -3,12 +3,30 @@
   "productName": "Arcane",
   "version": "0.1.0",
   "identifier": "dev.local.discordalt",
-  "build": { "frontendDist": "../client" },
+  "build": {
+    "frontendDist": "../client"
+  },
   "app": {
     "windows": [
-      { "title": "Arcane", "width": 1280, "height": 800, "minWidth": 940, "minHeight": 500 }
+      {
+        "title": "Arcane",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 940,
+        "minHeight": 500
+      }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": true
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.ico", "icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
 }

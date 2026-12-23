@@ -114,6 +114,103 @@ function renderSoundSettings() {
   if (toggle) toggle.checked = soundPrefs.soundEnabled;
 }
 
+// ---------- Notifications du bureau (navigateur et Tauri) ----------
+// Navigateur : API Notification (nécessite HTTPS ou localhost). Tauri : plugin notification (window.__TAURI__.notification).
+// Une notification n'est affichée que si la fenêtre n'a pas le focus ; le son est géré à part (sons Arcane).
+const tauriNotif = () => (window.__TAURI__ && window.__TAURI__.notification) || null;
+
+const desktopPrefs = { enabled: true };
+try {
+  const savedDesk = JSON.parse(localStorage.getItem("arcane_desktop_notify") || "{}");
+  if (typeof savedDesk.enabled === "boolean") desktopPrefs.enabled = savedDesk.enabled;
+} catch { /* valeurs par défaut */ }
+function saveDesktopPrefs() {
+  try { localStorage.setItem("arcane_desktop_notify", JSON.stringify(desktopPrefs)); } catch { /* ignoré */ }
+}
+
+/** "granted" | "denied" | "default" | "insecure" | "unsupported" */
+async function desktopPermission() {
+  const t = tauriNotif();
+  if (t) {
+    try { return (await t.isPermissionGranted()) ? "granted" : "default"; } catch { return "unsupported"; }
+  }
+  if (!("Notification" in window)) return "unsupported";
+  if (!window.isSecureContext) return "insecure";
+  return Notification.permission;
+}
+
+/** À appeler depuis un geste de l'utilisateur (clic). */
+async function requestDesktopPermission() {
+  const t = tauriNotif();
+  try {
+    if (t) return await t.requestPermission();
+    if (!("Notification" in window) || !window.isSecureContext) return "denied";
+    return await Notification.requestPermission();
+  } catch { return "denied"; }
+}
+
+async function notifyDesktop({ title, body, tag, onClick, force = false }) {
+  if (!desktopPrefs.enabled) return;
+  if (!force && document.hasFocus()) return; // tu as déjà Arcane sous les yeux
+  const text = body && body.length > 140 ? body.slice(0, 137) + "…" : body || "";
+  try {
+    const t = tauriNotif();
+    if (t) {
+      if (!(await t.isPermissionGranted())) return;
+      t.sendNotification({ title, body: text, silent: true }); // pas de rappel au clic sur le bureau avec Tauri
+      return;
+    }
+    if (!("Notification" in window) || !window.isSecureContext || Notification.permission !== "granted") return;
+    const n = new Notification(title, { body: text, tag, silent: true }); // silent : le son est joué par Arcane
+    n.onclick = () => { window.focus(); n.close(); if (onClick) onClick(); };
+  } catch { /* notifications indisponibles */ }
+}
+
+async function renderDesktopSettings() {
+  const perm = await desktopPermission();
+  const sw = $("notify-desktop-enabled");
+  const status = $("desktop-notify-status");
+  if (!sw || !status) return;
+  sw.checked = desktopPrefs.enabled && perm === "granted";
+  sw.disabled = perm === "unsupported" || perm === "insecure";
+  $("btn-test-desktop").disabled = sw.disabled;
+  status.textContent = {
+    granted: sw.checked ? "Activées : tu es notifié quand Arcane n'est pas au premier plan." : "Désactivées.",
+    default: "Active l'interrupteur pour autoriser les notifications.",
+    denied: "Bloquées par le navigateur : autorise-les dans les réglages du site (cadenas de la barre d'adresse).",
+    insecure: "Indisponibles : le navigateur exige une connexion HTTPS (ou localhost).",
+    unsupported: "Non prises en charge ici.",
+  }[perm];
+}
+
+$("notify-desktop-enabled")?.addEventListener("change", async (e) => {
+  if (e.target.checked) {
+    let perm = await desktopPermission();
+    if (perm !== "granted") perm = await requestDesktopPermission();
+    desktopPrefs.enabled = perm === "granted";
+  } else {
+    desktopPrefs.enabled = false;
+  }
+  saveDesktopPrefs();
+  renderDesktopSettings();
+});
+
+$("btn-test-desktop")?.addEventListener("click", async () => {
+  let perm = await desktopPermission();
+  if (perm !== "granted") perm = await requestDesktopPermission();
+  if (perm === "granted") { desktopPrefs.enabled = true; saveDesktopPrefs(); }
+  await renderDesktopSettings();
+  if (perm === "granted") {
+    notifyDesktop({ title: "Arcane", body: "Les notifications du bureau fonctionnent !", tag: "test", force: true });
+  }
+});
+
+function openSettings() {
+  renderSoundSettings();
+  renderDesktopSettings();
+  $("settings").showModal();
+}
+
 function renderThemeCards() {
   const grid = $("theme-grid");
   grid.replaceChildren();
@@ -145,7 +242,7 @@ function ctxItem(label, checked, onClick) {
 function renderCtx() {
   const settings = el("button", "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-on");
   settings.append(el("i", "ph ph-palette"), el("span", "", "Paramètres d'apparence"));
-  settings.onclick = () => $("settings").showModal();
+  settings.onclick = openSettings;
   $("ctx").replaceChildren(
     ctxItem("Animations", fx.animations, toggleAnim),
     el("div", "my-1 h-px bg-hov"),
@@ -233,6 +330,7 @@ async function start(base, token, opts = {}) {
   state.unread.clear();
   connectWs();
   knownFriendIds = null;
+  knownIncomingIds = null;
   try {
     const [me, guilds] = await Promise.all([api("/me"), api("/guilds")]);
     state.me = me;
@@ -278,6 +376,7 @@ function showAuth() {
 }
 function logout() {
   knownFriendIds = null;
+  knownIncomingIds = null;
   disconnect();
   localStorage.removeItem("token");
   showAuth();
@@ -303,10 +402,7 @@ function connectWs(isRetry = false) {
 
 function onEvent(ev) {
   switch (ev.type) {
-    case "message":
-      if (ev.channel_id === state.channelId) addMessage(ev, true);
-      else { state.unread.add(ev.channel_id); renderChannels(); }
-      break;
+    case "message": onChannelMessage(ev); break;
     case "channel_created": {
       const g = state.guilds.find((x) => x.id === ev.guild_id);
       if (g && !g.channels.some((c) => c.id === ev.channel.id)) g.channels.push(ev.channel);
@@ -316,16 +412,6 @@ function onEvent(ev) {
     case "presence": setPresence(ev.user_id, ev.online); break;
     case "friends_changed": loadFriends(); break;
     case "dm_message": onDmMessage(ev); break;
-    case "message":
-      if (ev.channel_id === state.channelId) {
-        addMessage(ev, true);
-        if (isMentioningMe(ev) && !document.hasFocus()) playNotifySound();
-      } else {
-        state.unread.add(ev.channel_id);
-        renderChannels();
-        if (isMentioningMe(ev)) playNotifySound();
-      }
-      break;
   }
 }
 function escapeRegExp(str) {
@@ -338,6 +424,24 @@ function isMentioningMe(ev) {
   const tag = escapeRegExp(`${state.me.username}#${state.me.discriminator}`);
   const re = new RegExp(`(?:^|[\\s([{"'«])@(?:${tag}|${name})(?=$|[\\s)\\]}.,!?:;»'"])`, "i");
   return re.test(ev.content);
+}
+
+/** Message reçu dans un salon : affichage, non-lus, et son + notification du bureau en cas de mention. */
+function onChannelMessage(ev) {
+  const inChannel = ev.channel_id === state.channelId;
+  if (inChannel) addMessage(ev, true);
+  else { state.unread.add(ev.channel_id); renderChannels(); }
+  if (!isMentioningMe(ev)) return;
+  if (inChannel && state.view === "guild" && document.hasFocus()) return; // tu le lis déjà
+  playNotifySound();
+  const g = state.guilds.find((x) => x.id === ev.guild_id);
+  const c = g && g.channels.find((x) => x.id === ev.channel_id);
+  notifyDesktop({
+    title: `${ev.author} dans #${c ? c.name : "salon"}${g ? ` (${g.name})` : ""}`,
+    body: ev.content,
+    tag: `channel-${ev.channel_id}`,
+    onClick: () => { selectGuild(ev.guild_id); if (c) selectChannel(c.id); },
+  });
 }
 
 // ---------- Vues : accueil (amis / messages privés) / serveur ----------
@@ -551,17 +655,33 @@ function renderFriendsList() {
 
 // ---------- Amis : chargement, présence ----------
 let knownFriendIds = null;
+let knownIncomingIds = null;
 
 async function loadFriends() {
   let next;
   try { next = await api("/friends"); } catch { return; }
 
   const nextIds = new Set((next.friends || []).map((u) => u.id));
+  const nextIncoming = new Set((next.incoming || []).map((u) => u.id));
   if (knownFriendIds !== null) {
     const gainedFriend = [...nextIds].some((id) => !knownFriendIds.has(id));
-    if (gainedFriend) playSound(FRIENDSHIP_SOUND_SRC, { throttleMs: 800 });
+    if (gainedFriend) {
+      playSound(FRIENDSHIP_SOUND_SRC, { throttleMs: 800 });
+      const u = (next.friends || []).find((f) => !knownFriendIds.has(f.id));
+      if (u) notifyDesktop({ title: "Nouvel ami", body: `${u.username}#${u.discriminator} et toi êtes maintenant amis.`, tag: "friend-accepted" });
+    }
+    const newRequest = (next.incoming || []).find((u) => knownIncomingIds && !knownIncomingIds.has(u.id));
+    if (newRequest) {
+      notifyDesktop({
+        title: "Demande d'ami",
+        body: `${newRequest.username}#${newRequest.discriminator} t'a envoyé une demande d'ami.`,
+        tag: "friend-request",
+        onClick: () => { state.tab = "pending"; state.homeMode = "friends"; state.dmId = null; showHome(); },
+      });
+    }
   }
   knownFriendIds = nextIds;
+  knownIncomingIds = nextIncoming;
 
   state.friends = next;
   renderHomeAll();
@@ -645,6 +765,12 @@ function onDmMessage(ev) {
   }
   if (!mine && (!viewing || !document.hasFocus())) {
     playNotifySound();
+    notifyDesktop({
+      title: dm.user.username,
+      body: ev.content,
+      tag: `dm-${dm.id}`,
+      onClick: () => openDm(dm.id),
+    });
   }
   sortDms();
   renderHomeAll();
@@ -900,7 +1026,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtx()
 window.addEventListener("blur", closeCtx);
 window.addEventListener("resize", closeCtx);
 
-$("btn-settings").addEventListener("click", () => $("settings").showModal());
+$("btn-settings").addEventListener("click", openSettings);
 $("settings-close").addEventListener("click", () => $("settings").close());
 $("settings-x").addEventListener("click", () => $("settings").close());
 $("fx-animations").addEventListener("change", (e) => { fx.animations = e.target.checked; applyFx(); });
@@ -973,6 +1099,8 @@ window.addEventListener("focus", () => {
 
 // ---------- Démarrage ----------
 applyFx(false);
+renderSoundSettings();
+renderDesktopSettings();
 renderHomeAll();
 // Reconnexion automatique si un jeton est déjà stocké
 const savedToken = localStorage.getItem("token"), savedServer = localStorage.getItem("server");

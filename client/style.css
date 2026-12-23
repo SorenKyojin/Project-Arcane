@@ -226,6 +226,14 @@ html[data-theme="aero"] {
 .switch > input:checked + .switch-track::after { transform: translateX(1.25rem); }
 .switch > input:focus-visible + .switch-track { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
 
+/* Liste déroulante : options sur fond solide (la liste native ignore les dégradés) */
+:root { --field-solid: rgb(30 31 34); }
+html[data-theme="arcane"] { --field-solid: rgb(13 14 25); }
+html[data-theme="lueur"]  { --field-solid: rgb(2 9 9); }
+html[data-theme="aero"]   { --field-solid: rgb(16 44 82); }
+select.field { color-scheme: dark; cursor: pointer; }
+select.field option { background-color: var(--field-solid); color: var(--field-text); }
+
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
