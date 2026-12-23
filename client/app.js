@@ -1,5 +1,26 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-const $ = (id) => document.getElementById(id);
+window.ARCANE_JS = 8; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 8;
+
+// Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
+// on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
+const missingIds = new Set();
+function ghost(id) {
+  missingIds.add(id);
+  const g = new Proxy(function () {}, {
+    get: (_, k) => {
+      if (k === Symbol.toPrimitive) return () => "";
+      if (k === "children") return [];
+      if (k === "classList") return { add() {}, remove() {}, toggle() {}, contains: () => false };
+      if (k === "dataset" || k === "style") return {};
+      return g;
+    },
+    set: () => true,
+    apply: () => g,
+  });
+  return g;
+}
+const $ = (id) => document.getElementById(id) || ghost(id);
 const emptyFriends = () => ({ friends: [], incoming: [], outgoing: [], blocked: [] });
 const state = {
   base: "", token: "", me: null, userId: null,
@@ -8,10 +29,28 @@ const state = {
   homeMode: "friends",   // "friends" ou "dm"
   dmId: null, tab: "online",
   friends: emptyFriends(), dms: [],
+  members: new Map(),    // id de serveur -> membres (rôles et présence)
+  mentions: [], events: [], showMembers: true,
 };
 let ws = null;
 let modalHandler = null;
 let authMode = "login";
+
+// ---------- Bandeau d'information et erreurs inattendues ----------
+const CLIENT_API_VERSION = 7;
+function showBanner(text) {
+  const b = $("banner");
+  if (!b) return;
+  $("banner-text").textContent = text;
+  b.hidden = false;
+}
+$("banner-close").addEventListener("click", () => { $("banner").hidden = true; });
+window.addEventListener("error", (e) => showBanner(`Erreur inattendue : ${e.message}`));
+window.addEventListener("unhandledrejection", (e) => {
+  const msg = e.reason && e.reason.message ? e.reason.message : String(e.reason);
+  if (/^\d+$/.test(msg)) return; // simple code HTTP déjà géré ailleurs
+  showBanner(`Erreur inattendue : ${msg}`);
+});
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -326,6 +365,7 @@ async function start(base, token, opts = {}) {
   Object.assign(state, {
     base, token, me: null, userId: null, guilds: [], guildId: null, channelId: null,
     homeMode: "friends", dmId: null, tab: "online", friends: emptyFriends(), dms: [],
+    members: new Map(), mentions: [], events: [],
   });
   state.unread.clear();
   connectWs();
@@ -335,7 +375,8 @@ async function start(base, token, opts = {}) {
     const [me, guilds] = await Promise.all([api("/me"), api("/guilds")]);
     state.me = me;
     state.userId = me.id;
-    state.guilds = guilds;
+    state.guilds = guilds.map(normGuild);
+    loadEvents();
   } catch (e) {
     if (e.message !== "401") { disconnect(); showAuth(); $("auth-error").textContent = "Serveur injoignable."; }
     return;
@@ -348,10 +389,12 @@ async function start(base, token, opts = {}) {
   $("me-avatar").textContent = state.me.username.slice(0, 1).toUpperCase();
   $("me-tag").textContent = tag;
   $("my-tag-inline").textContent = tag;
+  checkServerVersion();
   renderGuilds();
   renderHomeAll();
   loadFriends();
   loadDms();
+  loadMentions();
   if (state.guilds.length) selectGuild(state.guilds[0].id);
   else showHome();
   if (opts.welcome) {
@@ -409,29 +452,22 @@ function onEvent(ev) {
       if (ev.guild_id === state.guildId) renderChannels();
       break;
     }
+    case "roles_changed":
+    case "members_changed":
+    case "channels_changed":
+    case "guild_updated": refreshGuild(ev.guild_id); break;
     case "presence": setPresence(ev.user_id, ev.online); break;
     case "friends_changed": loadFriends(); break;
     case "dm_message": onDmMessage(ev); break;
   }
 }
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function isMentioningMe(ev) {
-  if (!state.me || ev.author_id === state.userId || !ev.content) return false;
-  const name = escapeRegExp(state.me.username);
-  const tag = escapeRegExp(`${state.me.username}#${state.me.discriminator}`);
-  const re = new RegExp(`(?:^|[\\s([{"'«])@(?:${tag}|${name})(?=$|[\\s)\\]}.,!?:;»'"])`, "i");
-  return re.test(ev.content);
-}
-
 /** Message reçu dans un salon : affichage, non-lus, et son + notification du bureau en cas de mention. */
 function onChannelMessage(ev) {
   const inChannel = ev.channel_id === state.channelId;
   if (inChannel) addMessage(ev, true);
   else { state.unread.add(ev.channel_id); renderChannels(); }
-  if (!isMentioningMe(ev)) return;
+  if (!(ev.mention_ids || []).includes(state.userId)) return;
+  addMention(ev);
   if (inChannel && state.view === "guild" && document.hasFocus()) return; // tu le lis déjà
   playNotifySound();
   const g = state.guilds.find((x) => x.id === ev.guild_id);
@@ -486,6 +522,7 @@ function updateBadge() {
   const badge = $("home-badge");
   badge.textContent = total > 99 ? "99+" : String(total);
   badge.classList.toggle("hidden", total === 0);
+  updateInboxBadge();
 }
 
 /** Avatar rond avec pastille de présence. */
@@ -668,7 +705,10 @@ async function loadFriends() {
     if (gainedFriend) {
       playSound(FRIENDSHIP_SOUND_SRC, { throttleMs: 800 });
       const u = (next.friends || []).find((f) => !knownFriendIds.has(f.id));
-      if (u) notifyDesktop({ title: "Nouvel ami", body: `${u.username}#${u.discriminator} et toi êtes maintenant amis.`, tag: "friend-accepted" });
+      if (u) {
+        pushEvent(`${u.username}#${u.discriminator} et toi êtes maintenant amis.`);
+        notifyDesktop({ title: "Nouvel ami", body: `${u.username}#${u.discriminator} et toi êtes maintenant amis.`, tag: "friend-accepted" });
+      }
     }
     const newRequest = (next.incoming || []).find((u) => knownIncomingIds && !knownIncomingIds.has(u.id));
     if (newRequest) {
@@ -695,6 +735,8 @@ function setPresence(uid, online) {
   const upd = (u) => { if (u.id === uid) u.online = online; };
   Object.values(state.friends).forEach((list) => list.forEach(upd));
   state.dms.forEach((d) => upd(d.user));
+  state.members.forEach((list) => list.forEach(upd));
+  renderMembers();
   renderHomeAll();
 }
 
@@ -797,8 +839,9 @@ function renderGuilds() {
 function renderChannels() {
   const g = currentGuild();
   $("guild-name").textContent = g ? g.name : "Arcane";
-  $("btn-invite").classList.toggle("hidden", !g);
-  $("btn-add-channel").classList.toggle("hidden", !(g && g.owner_id === state.userId));
+  $("guild-menu-btn").classList.toggle("pointer-events-none", !g);
+  $("guild-caret").classList.toggle("hidden", !g);
+  $("btn-add-channel").classList.toggle("hidden", !can(g, PERM.CHANNELS));
   const list = $("channel-list");
   list.replaceChildren();
   if (!g) {
@@ -824,6 +867,8 @@ function selectGuild(id) {
   state.guildId = id;
   state.channelId = null;
   setView("guild");
+  renderMembers();
+  loadMembers(id);
   const g = currentGuild();
   if (g && g.channels.length) selectChannel(g.channels[0].id);
   else renderChannels();
@@ -844,7 +889,7 @@ async function selectChannel(id) {
   box.replaceChildren();
   delete box.dataset.last;
   try {
-    const msgs = await api(`/channels/${id}/messages`);
+    const [msgs] = await Promise.all([api(`/channels/${id}/messages`), ensureMembers(state.guildId)]);
     if (state.channelId !== id) return; // l'utilisateur a changé de salon entre-temps
     msgs.forEach((m) => addMessage(m, false));
     box.scrollTop = box.scrollHeight;
@@ -869,7 +914,7 @@ function addMessage({ author, author_id, content, ts }, live = false, box = $("m
   if (!grouped) {
     const head = el("div");
     head.append(
-      el("span", "font-medium text-hi mr-2", author),
+      authorSpan(author, author_id, box),
       el("span", "text-xs text-muted", new Date(ts * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })),
     );
     body.append(head);
@@ -940,6 +985,7 @@ function openFind() {
 
 function addGuildToState(g) {
   const i = state.guilds.findIndex((x) => x.id === g.id);
+  g = normGuild(g);
   if (i >= 0) state.guilds[i] = g; else state.guilds.push(g);
   selectGuild(g.id);
 }
@@ -1044,7 +1090,6 @@ $("btn-register").addEventListener("click", () => setAuthMode(authMode === "logi
 $("btn-home").addEventListener("click", showHome);
 $("btn-add-guild").addEventListener("click", openCreateGuild);
 $("btn-add-channel").addEventListener("click", openCreateChannel);
-$("btn-invite").addEventListener("click", openInvite);
 $("btn-find").addEventListener("click", openFind);
 $("btn-new-dm").addEventListener("click", openFind);
 $("nav-friends").addEventListener("click", () => { state.homeMode = "friends"; state.dmId = null; renderHomeAll(); });
@@ -1097,7 +1142,726 @@ window.addEventListener("focus", () => {
   }
 });
 
+/** Garantit les champs ajoutés par les rôles, même si le serveur lancé est une ancienne version. */
+function normGuild(g) {
+  g.roles = Array.isArray(g.roles) ? g.roles : [];
+  if (typeof g.permissions !== "number") g.permissions = g.owner_id === state.userId ? 7 : 0;
+  return g;
+}
+
+async function checkServerVersion() {
+  let v = 0;
+  try { v = (await api("/version")).version; } catch { v = 0; }
+  $("about-version").textContent = `Arcane · client ${CLIENT_BUILD} · serveur ${v || "ancienne version"}`;
+  if (v < CLIENT_API_VERSION) {
+    showBanner("Le serveur Arcane en cours d'exécution n'est pas à jour : arrête-le, remplace server/src/main.rs par la nouvelle version, puis relance « cargo run » dans le dossier server.");
+  }
+}
+
+// ---------- Membres, rôles et paramètres du serveur ----------
+const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };
+const can = (g, bit) => !!g && (g.permissions & bit) !== 0;
+const isOwner = (g) => !!g && g.owner_id === state.userId;
+const ROLE_COLORS = ["#e74c3c", "#e67e22", "#f1c40f", "#2ecc71", "#1abc9c", "#3498db", "#9b59b6", "#e91e63", "#95a5a6"];
+const PERM_LABELS = [
+  [PERM.CHANNELS, "Gérer les salons", "Créer des salons dans le serveur."],
+  [PERM.ROLES, "Gérer les rôles", "Créer, modifier et attribuer les rôles situés sous le sien."],
+  [PERM.GUILD, "Gérer le serveur", "Modifier le nom et les paramètres du serveur."],
+];
+
+const guildMembers = (gid) => state.members.get(gid) || [];
+const byName = (a, b) =>
+  a.username.localeCompare(b.username, undefined, { sensitivity: "base" }) || a.discriminator.localeCompare(b.discriminator);
+/** Rôles d'un membre, du plus haut au plus bas (g.roles est déjà trié ainsi par le serveur). */
+const memberRoles = (g, m) => g.roles.filter((r) => m.role_ids.includes(r.id));
+function nameColor(g, m) {
+  const r = memberRoles(g, m).find((x) => x.color);
+  return r ? r.color : "";
+}
+function memberTop(g, m) {
+  if (m.id === g.owner_id) return Infinity;
+  const roles = memberRoles(g, m);
+  return roles.length ? roles[0].position : -Infinity;
+}
+const myTop = (g) => (isOwner(g) ? Infinity : memberTop(g, guildMembers(g.id).find((m) => m.id === state.userId) || { id: -1, role_ids: [] }));
+/** Peut-on attribuer ou retirer des rôles à ce membre ? (le serveur revérifie) */
+const canEditMember = (g, m) => can(g, PERM.ROLES) && (isOwner(g) || (m.id !== g.owner_id && myTop(g) > memberTop(g, m)));
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); } catch { /* presse-papiers indisponible */ }
+}
+
+// ----- Chargement des membres et du serveur -----
+const memberLoads = new Map();
+function loadMembers(gid) {
+  const p = (async () => {
+    try {
+      const list = await api(`/guilds/${gid}/members`);
+      state.members.set(gid, list.map((m) => ({ ...m, role_ids: m.role_ids || [] })));
+    } catch { return; }
+    if (gid === state.guildId) renderMembers();
+    if (gsOpen() && gs.gid === gid) renderGuildSettings();
+  })();
+  memberLoads.set(gid, p);
+  return p;
+}
+function ensureMembers(gid) {
+  if (gid == null || state.members.has(gid)) return Promise.resolve();
+  return memberLoads.get(gid) || loadMembers(gid);
+}
+async function refreshGuild(gid) {
+  try {
+    var g = normGuild(await api(`/guilds/${gid}`));
+    const i = state.guilds.findIndex((x) => x.id === gid);
+    if (i < 0) return;
+    state.guilds[i] = g;
+  } catch { return; }
+  renderGuilds();
+  if (gid === state.guildId) {
+    renderChannels();
+    // le salon affiché a été supprimé : on passe au premier salon restant
+    if (state.channelId != null && !g.channels.some((c) => c.id === state.channelId) && g.channels.length) selectChannel(g.channels[0].id);
+  }
+  await loadMembers(gid);
+}
+
+/** Nom d'auteur d'un message, coloré selon son rôle dans le serveur. */
+function authorSpan(author, authorId, box) {
+  const s = el("span", "font-medium text-hi mr-2", author);
+  if (box.id === "messages") {
+    const g = currentGuild();
+    const m = g && guildMembers(g.id).find((x) => x.id === authorId);
+    const color = m && nameColor(g, m);
+    if (color) s.style.color = color;
+  }
+  return s;
+}
+
+// ----- Panneau des membres (à droite du salon) -----
+function renderMembers() {
+  const box = $("members-list");
+  box.replaceChildren();
+  const g = currentGuild();
+  if (!g) return;
+  const members = guildMembers(g.id);
+  const online = members.filter((m) => m.online).sort(byName);
+  const offline = members.filter((m) => !m.online).sort(byName);
+  const groups = [];
+  const used = new Set();
+  for (const r of g.roles.filter((x) => x.hoist)) {
+    const list = online.filter((m) => !used.has(m.id) && m.role_ids.includes(r.id));
+    list.forEach((m) => used.add(m.id));
+    if (list.length) groups.push([r.name, list, false]);
+  }
+  const rest = online.filter((m) => !used.has(m.id));
+  if (rest.length) groups.push(["En ligne", rest, false]);
+  if (offline.length) groups.push(["Hors ligne", offline, true]);
+  for (const [title, list, dim] of groups) {
+    box.append(el("p", "mb-1 mt-4 px-2 text-xs font-semibold text-muted first:mt-0", `${title} — ${list.length}`));
+    list.forEach((m) => box.append(memberRow(g, m, dim)));
+  }
+}
+
+function memberRow(g, m, dim) {
+  const row = el("button", "flex w-full items-center gap-3 rounded px-2 py-1.5 text-left transition-colors hover:bg-hov2 " + (dim ? "opacity-50 hover:opacity-100" : ""));
+  const name = el("span", "min-w-0 flex-1 truncate font-medium", m.username);
+  const color = nameColor(g, m);
+  if (color) name.style.color = color;
+  row.append(avatar(m, "h-8 w-8", "border-side"), name);
+  if (m.id === g.owner_id) {
+    const crown = el("i", "ph-fill ph-crown-simple shrink-0 text-sm");
+    crown.style.color = "#f0b232";
+    crown.title = "Propriétaire";
+    row.append(crown);
+  }
+  row.onclick = () => openMemberMenu(row, g, m);
+  return row;
+}
+
+function openMemberMenu(anchor, g, m) {
+  const me = m.id === state.userId;
+  const f = state.friends;
+  const known = [...f.friends, ...f.incoming, ...f.outgoing].some((u) => u.id === m.id);
+  const tag = `${m.username}#${m.discriminator}`;
+  const items = [];
+  if (!me) items.push(["Envoyer un message", "ph-chat-circle", () => openDmWith({ user_id: m.id })]);
+  if (!me && !known) {
+    items.push(["Ajouter en ami", "ph-user-plus", () => api("/friend-requests", "POST", { tag }).then(loadFriends).catch(() => {})]);
+  }
+  items.push(["Copier l'identifiant", "ph-copy", () => copyText(tag)]);
+  if (canEditMember(g, m)) items.push("-", ["Gérer les rôles", "ph-shield", () => openGuildSettings("members")]);
+  openMenu(anchor, items, "left");
+}
+
+function applyMembersPanel() {
+  $("app").dataset.members = state.showMembers ? "on" : "off";
+  $("btn-members").className = "flex h-8 w-8 items-center justify-center rounded transition-colors hover:bg-hov2 " +
+    (state.showMembers ? "text-hi" : "text-muted hover:text-hi");
+  try { localStorage.setItem("arcane_members", state.showMembers ? "on" : "off"); } catch { /* ignoré */ }
+}
+$("btn-members").addEventListener("click", () => { state.showMembers = !state.showMembers; applyMembersPanel(); });
+
+// ----- Menu déroulant générique -----
+let menuAnchor = null;
+function closeMenu() { $("menu").classList.add("hidden"); menuAnchor = null; }
+/** items : [libellé, icône, action, "bad"?] ou "-" pour un séparateur. */
+function openMenu(anchor, items, side = "below") {
+  if (menuAnchor === anchor && !$("menu").classList.contains("hidden")) { closeMenu(); return; }
+  const m = $("menu");
+  m.replaceChildren();
+  for (const it of items) {
+    if (it === "-") { m.append(el("div", "my-1 h-px bg-hov")); continue; }
+    const [label, icon, fn, tone] = it;
+    const b = el("button", "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left transition-colors " +
+      (tone === "bad" ? "text-bad hover:bg-bad hover:text-on" : "hover:bg-accent hover:text-on"));
+    b.append(el("i", `ph ${icon} text-base`), el("span", "", label));
+    b.onclick = () => { closeMenu(); fn(); };
+    m.append(b);
+  }
+  menuAnchor = anchor;
+  m.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  const x = side === "left" ? r.left - m.offsetWidth - 8 : r.left;
+  const y = side === "left" ? r.top : r.bottom + 4;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px";
+}
+document.addEventListener("click", (e) => {
+  if (menuAnchor && e.composedPath().includes(menuAnchor)) return; // le clic qui a ouvert le menu
+  closeMenu();
+});
+
+$("guild-menu-btn").addEventListener("click", () => {
+  const g = currentGuild();
+  if (!g) return;
+  const items = [["Inviter des gens", "ph-user-plus", openInvite]];
+  if (can(g, PERM.CHANNELS)) items.push(["Créer un salon", "ph-plus-circle", openCreateChannel]);
+  if (can(g, PERM.GUILD) || can(g, PERM.ROLES)) items.push("-", ["Paramètres du serveur", "ph-gear", () => openGuildSettings()]);
+  openMenu($("guild-menu-btn"), items, "below");
+});
+
+// ----- Paramètres du serveur : aperçu, rôles, membres -----
+const gs = { gid: null, tab: "overview", roleId: null, draft: null, pickFor: null, msg: "", msgBad: false };
+const gsOpen = () => $("guild-settings").open;
+
+function openGuildSettings(tab) {
+  const g = currentGuild();
+  if (!g) return;
+  Object.assign(gs, { gid: g.id, tab: tab || (can(g, PERM.GUILD) ? "overview" : can(g, PERM.CHANNELS) ? "channels" : "roles"), roleId: null, draft: null, pickFor: null, msg: "", msgBad: false });
+  renderGuildSettings();
+  if (!gsOpen()) $("guild-settings").showModal();
+}
+$("gs-close").addEventListener("click", () => $("guild-settings").close());
+
+function gsMessage() {
+  return el("p", "mt-3 min-h-5 text-sm " + (gs.msgBad ? "text-bad" : "text-ok"), gs.msg);
+}
+function setGsMessage(text, bad) { gs.msg = text; gs.msgBad = !!bad; }
+
+function toggleRow(label, desc, checked, onChange, disabled = false) {
+  const row = el("label", "flex cursor-pointer items-center justify-between gap-3 py-2" + (disabled ? " pointer-events-none opacity-50" : ""));
+  const text = el("span");
+  text.append(el("span", "block text-sm font-medium text-hi", label), el("span", "block text-xs text-muted", desc));
+  const sw = el("span", "switch");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.onchange = () => onChange(input.checked);
+  sw.append(input, el("span", "switch-track"));
+  row.append(text, sw);
+  return row;
+}
+
+function renderGuildSettings() {
+  const g = state.guilds.find((x) => x.id === gs.gid);
+  if (!g) { $("guild-settings").close(); return; }
+  const tabs = [];
+  if (can(g, PERM.GUILD)) tabs.push(["overview", "Aperçu", "ph-info"]);
+  if (can(g, PERM.CHANNELS)) tabs.push(["channels", "Salons", "ph-hash"]);
+  if (can(g, PERM.ROLES)) tabs.push(["roles", "Rôles", "ph-shield"], ["members", "Membres"  , "ph-users"]);
+  if (!tabs.length) { $("guild-settings").close(); return; } // droits retirés entre-temps
+  if (!tabs.some(([id]) => id === gs.tab)) gs.tab = tabs[0][0];
+  $("gs-guild").textContent = g.name;
+  $("gs-title").textContent = tabs.find(([id]) => id === gs.tab)[1];
+  const nav = $("gs-nav");
+  nav.replaceChildren();
+  for (const [id, label, icon] of tabs) {
+    const on = gs.tab === id;
+    const b = el("button", "flex items-center gap-2 rounded px-2 py-1.5 text-left text-sm transition-colors " +
+      (on ? "bg-hov text-hi" : "text-muted hover:bg-hov2 hover:text-text"));
+    b.append(el("i", `ph ${icon} text-lg`), el("span", "", label));
+    b.onclick = () => { gs.tab = id; setGsMessage(""); renderGuildSettings(); };
+    nav.append(b);
+  }
+  const body = $("gs-body");
+  body.replaceChildren();
+  if (gs.tab === "overview") renderGsOverview(g, body);
+  else if (gs.tab === "channels") renderGsChannels(g, body);
+  else if (gs.tab === "roles") renderGsRoles(g, body);
+  else renderGsMembers(g, body);
+}
+
+function renderGsChannels(g, body) {
+  body.append(el("p", "mb-3 text-sm text-muted", "Crée, renomme ou supprime les salons textuels du serveur."));
+  const form = el("form", "mb-4 flex gap-2");
+  const input = el("input", "field min-w-0 flex-1 rounded-lg px-4 py-2.5 text-sm outline-none");
+  input.placeholder = "nouveau-salon";
+  input.maxLength = 50;
+  const add = el("button", "btn-primary shrink-0 rounded bg-accent px-4 py-2 text-sm font-medium text-on", "Créer");
+  add.type = "submit";
+  form.append(input, add);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    try {
+      const c = await api(`/guilds/${g.id}/channels`, "POST", { name });
+      setGsMessage(`Salon #${c.name} créé.`);
+      await refreshGuild(g.id);
+    } catch {
+      setGsMessage("Impossible de créer le salon.", true);
+      renderGuildSettings();
+    }
+  };
+  body.append(form);
+  for (const c of g.channels) {
+    const row = el("div", "flex items-center gap-2 border-t border-line py-2");
+    row.append(el("i", "ph ph-hash shrink-0 text-lg text-muted"));
+    const name = el("input", "field min-w-0 flex-1 rounded px-3 py-1.5 text-sm outline-none");
+    name.value = c.name;
+    name.maxLength = 50;
+    const save = iconBtn("ph-check", "Enregistrer le nom", async () => {
+      try {
+        await api(`/channels/${c.id}`, "PATCH", { name: name.value.trim() });
+        setGsMessage("Nom du salon enregistré.");
+        await refreshGuild(g.id);
+      } catch {
+        setGsMessage("Impossible de renommer le salon.", true);
+        renderGuildSettings();
+      }
+    }, "ok");
+    const del = iconBtn("ph-trash", g.channels.length <= 1 ? "Un serveur garde au moins un salon" : "Supprimer le salon", () => ask({
+      title: `Supprimer #${c.name} ?`,
+      text: "Les messages de ce salon seront supprimés définitivement.",
+      input: false,
+      ok: "Supprimer",
+      onSubmit: async () => {
+        try {
+          await api(`/channels/${c.id}`, "DELETE");
+          setGsMessage("");
+          await refreshGuild(g.id);
+          return null;
+        } catch { return "Suppression impossible."; }
+      },
+    }), "bad");
+    del.disabled = g.channels.length <= 1;
+    if (del.disabled) del.className += " opacity-40";
+    row.append(name, save, del);
+    body.append(row);
+  }
+  body.append(gsMessage());
+}
+
+function renderGsOverview(g, body) {
+  const label = el("label", "block text-xs font-semibold uppercase text-muted", "Nom du serveur");
+  const input = el("input", "field mt-2 w-full rounded-lg px-4 py-3 text-base normal-case outline-none");
+  input.value = g.name;
+  input.maxLength = 50;
+  label.append(input);
+  const save = el("button", "btn-primary mt-3 rounded bg-accent px-4 py-2 text-sm font-medium text-on", "Enregistrer");
+  save.onclick = async () => {
+    try {
+      await api(`/guilds/${g.id}`, "PATCH", { name: input.value.trim() });
+      setGsMessage("Nom enregistré.");
+      await refreshGuild(g.id);
+    } catch {
+      setGsMessage("Impossible d'enregistrer (nom invalide ou droits insuffisants).", true);
+      renderGuildSettings();
+    }
+  };
+  const owner = guildMembers(g.id).find((m) => m.id === g.owner_id);
+  body.append(label, save, gsMessage(), el("p", "mt-4 text-sm text-muted", `Propriétaire : ${owner ? `${owner.username}#${owner.discriminator}` : "—"}`));
+}
+
+function smallBtn(icon, title, onClick, disabled) {
+  const b = el("button", "flex h-7 w-6 items-center justify-center text-muted transition-colors hover:text-hi disabled:opacity-30");
+  b.title = title;
+  b.disabled = disabled;
+  b.append(el("i", `ph ${icon}`));
+  b.onclick = onClick;
+  return b;
+}
+
+async function roleCall(g, fn, errorText) {
+  try { await fn(); } catch { setGsMessage(errorText, true); renderGuildSettings(); return; }
+  await refreshGuild(g.id);
+}
+
+function renderGsRoles(g, body) {
+  const top = myTop(g);
+  const wrap = el("div", "flex gap-4");
+  const left = el("div", "w-56 shrink-0");
+  const add = el("button", "btn-primary mb-3 flex w-full items-center justify-center gap-2 rounded bg-accent px-3 py-2 text-sm font-medium text-on");
+  add.append(el("i", "ph ph-plus"), el("span", "", "Créer un rôle"));
+  add.onclick = () => roleCall(g, async () => {
+    const r = await api(`/guilds/${g.id}/roles`, "POST", { name: "nouveau rôle" });
+    gs.roleId = r.id;
+    gs.draft = null;
+    setGsMessage("");
+  }, "Impossible de créer le rôle.");
+  left.append(add);
+  if (!g.roles.length) left.append(el("p", "text-sm text-muted", "Aucun rôle pour l'instant."));
+  g.roles.forEach((r, i) => {
+    const on = r.id === gs.roleId;
+    const row = el("div", "mb-1 flex items-center rounded transition-colors " + (on ? "bg-hov" : "hover:bg-hov2"));
+    const pick = el("button", "flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm");
+    const dot = el("span", "h-3 w-3 shrink-0 rounded-full bg-muted");
+    if (r.color) dot.style.background = r.color;
+    pick.append(dot, el("span", "truncate " + (on ? "text-hi" : ""), r.name));
+    pick.onclick = () => { gs.roleId = r.id; gs.draft = null; setGsMessage(""); renderGuildSettings(); };
+    row.append(pick);
+    if (r.position < top) {
+      const above = g.roles[i - 1];
+      const move = (delta) => roleCall(g, () => api(`/guilds/${g.id}/roles/${r.id}/move`, "POST", { delta }), "Impossible de déplacer le rôle.");
+      row.append(
+        smallBtn("ph-caret-up", "Monter", () => move(1), !above || above.position >= top),
+        smallBtn("ph-caret-down", "Descendre", () => move(-1), i === g.roles.length - 1),
+      );
+    }
+    left.append(row);
+  });
+  const right = el("div", "min-w-0 flex-1");
+  const role = g.roles.find((r) => r.id === gs.roleId);
+  if (role) renderRoleEditor(g, role, right, top);
+  else right.append(el("p", "text-sm text-muted", "Sélectionne un rôle pour le modifier, ou crée-en un. Les rôles du haut priment sur ceux du bas."));
+  wrap.append(left, right);
+  body.append(wrap);
+}
+
+function swatchBtn(color, selected, disabled, onPick) {
+  const b = el("button", "h-6 w-6 rounded-full transition-transform hover:scale-110 " +
+    (selected ? "ring-2 ring-hi ring-offset-2 ring-offset-chat " : "") + (color ? "" : "border border-dashed border-muted"));
+  b.type = "button";
+  b.title = color || "Aucune couleur";
+  if (color) b.style.background = color;
+  b.disabled = disabled;
+  b.onclick = onPick;
+  return b;
+}
+
+function renderRoleEditor(g, role, box, top) {
+  const editable = role.position < top;
+  if (!gs.draft || gs.draft.id !== role.id) {
+    gs.draft = { id: role.id, name: role.name, color: role.color, hoist: role.hoist, permissions: role.permissions };
+  }
+  const d = gs.draft;
+
+  const nameLabel = el("label", "block text-xs font-semibold uppercase text-muted", "Nom du rôle");
+  const nameInput = el("input", "field mt-2 w-full rounded-lg px-4 py-2.5 text-sm normal-case outline-none");
+  nameInput.value = d.name;
+  nameInput.maxLength = 32;
+  nameInput.disabled = !editable;
+  nameInput.oninput = () => { d.name = nameInput.value; };
+  nameLabel.append(nameInput);
+
+  const colorTitle = el("p", "mt-4 text-xs font-semibold uppercase text-muted", "Couleur");
+  const colors = el("div", "mt-2 flex flex-wrap items-center gap-2");
+  const pickColor = (c) => () => { d.color = c; renderGuildSettings(); };
+  colors.append(swatchBtn("", d.color === "", !editable, pickColor("")));
+  ROLE_COLORS.forEach((c) => colors.append(swatchBtn(c, d.color === c, !editable, pickColor(c))));
+  const custom = document.createElement("input");
+  custom.type = "color";
+  custom.value = d.color || "#99aab5";
+  custom.title = "Couleur personnalisée";
+  custom.className = "h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0";
+  custom.disabled = !editable;
+  custom.onchange = () => { d.color = custom.value; renderGuildSettings(); };
+  colors.append(custom);
+
+  const hoist = toggleRow("Afficher séparément", "Liste ses membres en ligne dans un groupe à part.", d.hoist, (v) => { d.hoist = v; }, !editable);
+
+  const permsTitle = el("p", "mt-3 text-xs font-semibold uppercase text-muted", "Permissions");
+  const perms = el("div");
+  for (const [bit, label, desc] of PERM_LABELS) {
+    const lacking = !isOwner(g) && !can(g, bit) && !(d.permissions & bit); // on n'accorde pas ce qu'on n'a pas
+    perms.append(toggleRow(label, desc, (d.permissions & bit) !== 0, (v) => {
+      d.permissions = v ? d.permissions | bit : d.permissions & ~bit;
+    }, !editable || lacking));
+  }
+
+  box.append(nameLabel, colorTitle, colors, hoist, permsTitle, perms);
+  if (!editable) {
+    box.append(el("p", "mt-3 text-sm text-muted", "Ce rôle est situé au même niveau que le tien ou au-dessus : tu ne peux pas le modifier."));
+  } else {
+    const actions = el("div", "mt-4 flex items-center gap-3");
+    const save = el("button", "btn-primary rounded bg-accent px-4 py-2 text-sm font-medium text-on", "Enregistrer");
+    save.onclick = () => roleCall(g, async () => {
+      await api(`/guilds/${g.id}/roles/${role.id}`, "PATCH", { name: d.name.trim(), color: d.color, hoist: d.hoist, permissions: d.permissions });
+      gs.draft = null;
+      setGsMessage("Rôle enregistré.");
+    }, "Impossible d'enregistrer le rôle (nom invalide ou droits insuffisants).");
+    const del = el("button", "flex items-center gap-2 rounded border border-bad px-4 py-2 text-sm text-bad transition-colors hover:bg-bad hover:text-on");
+    del.append(el("i", "ph ph-trash"), el("span", "", "Supprimer"));
+    del.onclick = () => ask({
+      title: `Supprimer le rôle « ${role.name} » ?`,
+      text: "Les membres qui le portent le perdront.",
+      input: false,
+      ok: "Supprimer",
+      onSubmit: async () => {
+        try {
+          await api(`/guilds/${g.id}/roles/${role.id}`, "DELETE");
+          gs.roleId = null;
+          gs.draft = null;
+          setGsMessage("");
+          await refreshGuild(g.id);
+          return null;
+        } catch { return "Suppression impossible."; }
+      },
+    });
+    actions.append(save, del);
+    box.append(actions);
+  }
+  box.append(gsMessage());
+}
+
+function renderGsMembers(g, body) {
+  const top = myTop(g);
+  body.append(el("p", "mb-2 text-sm text-muted", "Attribue ou retire des rôles aux membres. Tu ne peux gérer que les rôles et les membres situés sous ton propre rôle."));
+  for (const m of [...guildMembers(g.id)].sort(byName)) {
+    const editable = canEditMember(g, m);
+    const row = el("div", "flex items-start gap-3 border-t border-line py-2.5");
+    const info = el("div", "min-w-0 flex-1");
+    const title = el("div", "truncate");
+    title.append(el("span", "font-semibold text-hi", m.username), el("span", "text-sm text-muted", "#" + m.discriminator));
+    const chips = el("div", "mt-1 flex flex-wrap items-center gap-1");
+    for (const r of memberRoles(g, m)) {
+      const removable = editable && r.position < top;
+      const chip = el("span", "inline-flex items-center gap-1.5 rounded-full bg-hov2 px-2 py-0.5 text-xs text-hi");
+      const dot = el("span", "h-2.5 w-2.5 rounded-full bg-muted");
+      if (r.color) dot.style.background = r.color;
+      chip.append(dot, el("span", "", r.name));
+      if (removable) {
+        const x = el("button", "text-muted transition-colors hover:text-bad");
+        x.title = "Retirer ce rôle";
+        x.append(el("i", "ph ph-x"));
+        x.onclick = () => roleCall(g, () => api(`/guilds/${g.id}/members/${m.id}/roles/${r.id}`, "DELETE"), "Impossible de retirer ce rôle.");
+        chip.append(x);
+      }
+      chips.append(chip);
+    }
+    if (editable) {
+      const plus = el("button", "rounded-full border border-line px-2 py-0.5 text-xs text-muted transition-colors hover:text-hi", gs.pickFor === m.id ? "Fermer" : "+ Rôle");
+      plus.onclick = () => { gs.pickFor = gs.pickFor === m.id ? null : m.id; renderGuildSettings(); };
+      chips.append(plus);
+    }
+    info.append(title, chips);
+    if (editable && gs.pickFor === m.id) {
+      const free = g.roles.filter((r) => !m.role_ids.includes(r.id) && r.position < top);
+      const picker = el("div", "mt-2 flex flex-wrap gap-1 rounded bg-hov2 p-2");
+      if (!free.length) picker.append(el("span", "text-xs text-muted", "Aucun autre rôle disponible."));
+      for (const r of free) {
+        const b = el("button", "inline-flex items-center gap-1.5 rounded-full bg-hov px-2 py-0.5 text-xs text-hi transition-colors hover:brightness-125");
+        const dot = el("span", "h-2.5 w-2.5 rounded-full bg-muted");
+        if (r.color) dot.style.background = r.color;
+        b.append(dot, el("span", "", r.name));
+        b.onclick = () => roleCall(g, () => api(`/guilds/${g.id}/members/${m.id}/roles/${r.id}`, "PUT"), "Impossible d'attribuer ce rôle.");
+        picker.append(b);
+      }
+      info.append(picker);
+    }
+    row.append(avatar(m, "h-9 w-9", "border-chat"), info);
+    body.append(row);
+  }
+  body.append(gsMessage());
+}
+
+// ---------- Boîte de réception : notifications et 10 dernières mentions ----------
+const inboxState = { tab: "notifications", anchor: null };
+const inboxOpen = () => !$("inbox").classList.contains("hidden");
+const seenKey = () => `arcane_seen_mention_${state.userId}`;
+const eventsKey = () => `arcane_events_${state.userId}`;
+const seenMention = () => Number(localStorage.getItem(seenKey()) || 0);
+const unseenMentions = () => state.mentions.filter((m) => m.id > seenMention()).length;
+const unseenEvents = () => state.events.filter((e) => !e.seen).length;
+
+function loadEvents() {
+  try { state.events = JSON.parse(localStorage.getItem(eventsKey()) || "[]"); } catch { state.events = []; }
+}
+function saveEvents() {
+  try { localStorage.setItem(eventsKey(), JSON.stringify(state.events)); } catch { /* ignoré */ }
+}
+/** Ajoute une ligne au journal des notifications (ex. « X et toi êtes maintenant amis »). */
+function pushEvent(text) {
+  state.events.unshift({ id: Date.now(), text, ts: Math.floor(Date.now() / 1000), seen: false });
+  state.events.length = Math.min(state.events.length, 20);
+  saveEvents();
+  updateBadge();
+  if (inboxOpen()) renderInbox();
+}
+
+async function loadMentions() {
+  try { state.mentions = await api("/mentions"); } catch { return; }
+  updateBadge();
+  if (inboxOpen()) renderInbox();
+}
+function addMention(ev) {
+  const g = state.guilds.find((x) => x.id === ev.guild_id);
+  const c = g && g.channels.find((x) => x.id === ev.channel_id);
+  state.mentions.unshift({
+    id: ev.id, channel_id: ev.channel_id, guild_id: ev.guild_id,
+    guild_name: g ? g.name : "", channel_name: c ? c.name : "",
+    author_id: ev.author_id, author: ev.author, content: ev.content, ts: ev.ts,
+  });
+  state.mentions.length = Math.min(state.mentions.length, 10);
+  updateBadge();
+  if (inboxOpen()) renderInbox();
+}
+
+function updateInboxBadge() {
+  const total = state.friends.incoming.length + state.dms.reduce((n, d) => n + d.unread, 0) + unseenMentions() + unseenEvents();
+  document.querySelectorAll(".js-inbox-badge").forEach((b) => {
+    b.textContent = total > 99 ? "99+" : String(total);
+    b.classList.toggle("hidden", total === 0);
+  });
+}
+
+function timeAgo(ts) {
+  const d = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (d < 60) return "à l'instant";
+  if (d < 3600) return `il y a ${Math.floor(d / 60)} min`;
+  if (d < 86400) return `il y a ${Math.floor(d / 3600)} h`;
+  return `il y a ${Math.floor(d / 86400)} j`;
+}
+
+function inboxRow({ left, title, sub, meta, fresh = false, onClick, actions = [] }) {
+  const row = el(onClick ? "button" : "div", "flex w-full items-start gap-3 rounded px-2 py-2 text-left transition-colors " + (onClick ? "hover:bg-hov2" : ""));
+  const text = el("div", "min-w-0 flex-1");
+  text.append(el("div", "truncate text-sm font-medium text-hi", title));
+  if (sub) text.append(el("div", "line-clamp-2 break-words text-xs text-muted", sub));
+  if (meta) text.append(el("div", "mt-0.5 text-xs text-muted", meta));
+  row.append(left, text);
+  if (fresh) row.append(el("span", "mt-1 h-2 w-2 shrink-0 rounded-full bg-accent"));
+  actions.forEach(([icon, label, fn, tone]) => row.append(iconBtn(icon, label, fn, tone)));
+  if (onClick) row.onclick = onClick;
+  return row;
+}
+const inboxIcon = (icon) => {
+  const d = el("div", "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-hov text-hi");
+  d.append(el("i", `ph ${icon} text-lg`));
+  return d;
+};
+const inboxTitle = (text) => el("p", "px-2 pb-1 pt-3 text-xs font-semibold text-muted first:pt-1", text);
+
+function renderInbox() {
+  const box = $("inbox");
+  const head = el("div", "flex items-center gap-1 border-b border-line px-3 py-2");
+  head.append(el("p", "mr-auto font-semibold text-hi", "Boîte de réception"));
+  const counts = { notifications: unseenEvents() + state.friends.incoming.length + state.dms.reduce((n, d) => n + d.unread, 0), mentions: unseenMentions() };
+  for (const [id, label] of [["notifications", "Notifications"], ["mentions", "Mentions"]]) {
+    const b = el("button", "inline-flex items-center gap-1.5 rounded px-2 py-1 text-sm transition-colors " +
+      (inboxState.tab === id ? "bg-hov text-hi" : "text-muted hover:bg-hov2 hover:text-text"), label);
+    if (counts[id]) b.append(el("span", "rounded-full bg-bad px-1.5 text-[10px] font-bold leading-4 text-on", String(counts[id])));
+    b.onclick = () => { inboxState.tab = id; renderInbox(); };
+    head.append(b);
+  }
+  const list = el("div", "max-h-[60vh] overflow-y-auto p-2");
+
+  if (inboxState.tab === "notifications") {
+    const f = state.friends;
+    const unreadDms = state.dms.filter((d) => d.unread);
+    if (f.incoming.length) {
+      list.append(inboxTitle("Demandes d'ami"));
+      for (const u of f.incoming) {
+        list.append(inboxRow({
+          left: avatar(u, "h-9 w-9", "border-menu"),
+          title: `${u.username}#${u.discriminator}`,
+          sub: "t'a envoyé une demande d'ami",
+          actions: [
+            ["ph-check", "Accepter", () => friendAction(() => api(`/friends/${u.id}/accept`, "POST")), "ok"],
+            ["ph-x", "Refuser", () => friendAction(() => api(`/friends/${u.id}`, "DELETE")), "bad"],
+          ],
+        }));
+      }
+    }
+    if (unreadDms.length) {
+      list.append(inboxTitle("Messages privés non lus"));
+      for (const d of unreadDms) {
+        list.append(inboxRow({
+          left: avatar(d.user, "h-9 w-9", "border-menu"),
+          title: d.user.username,
+          sub: `${d.unread} nouveau${d.unread > 1 ? "x" : ""} message${d.unread > 1 ? "s" : ""}`,
+          meta: timeAgo(d.last_ts),
+          onClick: () => { closeInbox(); openDm(d.id); },
+        }));
+      }
+    }
+    if (state.events.length) {
+      list.append(inboxTitle("Récent"));
+      for (const e of state.events) {
+        list.append(inboxRow({ left: inboxIcon("ph-user-check"), title: e.text, meta: timeAgo(e.ts), fresh: !e.seen }));
+      }
+    }
+    if (!list.children.length) list.append(el("p", "px-3 py-8 text-center text-sm text-muted", "Rien de nouveau pour l'instant."));
+    if (unseenEvents()) { state.events.forEach((e) => { e.seen = true; }); saveEvents(); }
+  } else {
+    const seen = seenMention();
+    if (!state.mentions.length) list.append(el("p", "px-3 py-8 text-center text-sm text-muted", "Aucune mention récente."));
+    for (const m of state.mentions) {
+      list.append(inboxRow({
+        left: inboxIcon("ph-at"),
+        title: `${m.author} dans #${m.channel_name}`,
+        sub: m.content,
+        meta: `${m.guild_name} · ${timeAgo(m.ts)}`,
+        fresh: m.id > seen,
+        onClick: () => goToMention(m),
+      }));
+    }
+    const max = state.mentions.reduce((n, m) => Math.max(n, m.id), 0);
+    if (max > seen) { try { localStorage.setItem(seenKey(), String(max)); } catch { /* ignoré */ } }
+  }
+  box.replaceChildren(head, list);
+  updateBadge();
+}
+
+function goToMention(m) {
+  closeInbox();
+  if (!state.guilds.some((g) => g.id === m.guild_id)) return;
+  selectGuild(m.guild_id);
+  const g = currentGuild();
+  if (g && g.channels.some((c) => c.id === m.channel_id)) selectChannel(m.channel_id);
+}
+
+function closeInbox() { $("inbox").classList.add("hidden"); inboxState.anchor = null; }
+function openInbox(anchor) {
+  if (inboxOpen() && inboxState.anchor === anchor) { closeInbox(); return; }
+  closeMenu();
+  inboxState.anchor = anchor;
+  renderInbox();
+  const box = $("inbox");
+  box.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + "px";
+  box.style.top = r.bottom + 8 + "px";
+}
+document.querySelectorAll(".js-inbox-btn").forEach((b) => b.addEventListener("click", () => openInbox(b)));
+document.addEventListener("click", (e) => {
+  if (!inboxOpen()) return;
+  const path = e.composedPath();
+  if (path.includes($("inbox")) || (inboxState.anchor && path.includes(inboxState.anchor))) return;
+  closeInbox();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeInbox(); closeMenu(); } });
+
+// Page et script de versions différentes : on le dit clairement
+window.addEventListener("load", () => {
+  if (missingIds.size) {
+    showBanner(`index.html et app.js ne sont pas de la même version (éléments manquants : ${[...missingIds].join(", ")}). Remplace les deux fichiers par ceux de la dernière archive.`);
+  }
+});
+
 // ---------- Démarrage ----------
+state.showMembers = localStorage.getItem("arcane_members") !== "off";
+applyMembersPanel();
 applyFx(false);
 renderSoundSettings();
 renderDesktopSettings();

@@ -234,6 +234,35 @@ html[data-theme="aero"]   { --field-solid: rgb(16 44 82); }
 select.field { color-scheme: dark; cursor: pointer; }
 select.field option { background-color: var(--field-solid); color: var(--field-text); }
 
+/* Panneau des membres : affiché par défaut, masqué sur les très petites fenêtres.
+   (écrit ici plutôt qu'avec des classes Tailwind responsives, pour ne pas dépendre de la régénération de output.css) */
+#members-panel { display: flex; }
+@media (max-width: 767px) { #members-panel, #btn-members { display: none !important; } }
+
+/* Bandeau d'information */
+#banner {
+  position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 100;
+  display: flex; align-items: flex-start; gap: .75rem; max-width: min(92vw, 40rem);
+  padding: .75rem 1rem; border-radius: 10px; font-size: .875rem; line-height: 1.25rem;
+  background: rgb(var(--c-menu)); color: rgb(var(--c-text)); box-shadow: var(--dlg-fx);
+}
+#banner[hidden] { display: none; }
+#banner i { color: rgb(var(--c-bad)); }
+
+/* Panneau des membres masquable (bouton de la barre du haut) */
+#app[data-members="off"] #members-panel { display: none !important; }
+
+/* Menu déroulant et boîte de réception : même habillage que les fenêtres */
+#menu, #inbox {
+  background-image: var(--g-dlg);
+  box-shadow: var(--dlg-fx);
+  border-radius: 10px;
+  -webkit-backdrop-filter: var(--dlg-blur);
+  backdrop-filter: var(--dlg-blur);
+}
+#inbox { border-radius: 12px; }
+#menu:not(.hidden), #inbox:not(.hidden) { animation: fx-pop .12s ease-out; }
+
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

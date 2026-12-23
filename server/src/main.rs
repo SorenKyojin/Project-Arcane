@@ -17,9 +17,9 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         FromRequestParts, Path, Query, State,
     },
-    http::{request::Parts, StatusCode},
+    http::{header, request::Parts, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -27,7 +27,7 @@ use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation}
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqlitePoolOptions, Row, SqlitePool};
 use tokio::sync::broadcast;
-use tower_http::{cors::CorsLayer, services::ServeDir};
+use tower_http::{cors::CorsLayer, services::ServeDir, set_header::SetResponseHeaderLayer};
 
 // ---------- Types ----------
 
@@ -107,12 +107,60 @@ struct ChannelDto {
     name: String,
 }
 
+// Permissions des rôles (masque de bits)
+const PERM_CHANNELS: i64 = 1; // gérer les salons
+const PERM_ROLES: i64 = 2; // gérer les rôles
+const PERM_GUILD: i64 = 4; // gérer le serveur (nom, paramètres)
+const PERM_ALL: i64 = PERM_CHANNELS | PERM_ROLES | PERM_GUILD;
+
+#[derive(Serialize)]
+struct RoleDto {
+    id: i64,
+    name: String,
+    color: String, // « #rrggbb » ou vide
+    hoist: bool,   // afficher les membres de ce rôle séparément dans la liste des membres
+    permissions: i64,
+    position: i64, // plus grand = plus haut dans la hiérarchie
+}
+
 #[derive(Serialize)]
 struct GuildDto {
     id: i64,
     name: String,
     owner_id: i64,
     channels: Vec<ChannelDto>,
+    roles: Vec<RoleDto>,
+    permissions: i64, // permissions de l'utilisateur qui consulte
+}
+
+#[derive(Deserialize)]
+struct RoleBody {
+    name: Option<String>,
+    color: Option<String>,
+    hoist: Option<bool>,
+    permissions: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    delta: i64, // +1 : monter d'un cran, -1 : descendre
+}
+
+#[derive(Deserialize)]
+struct GuildPatch {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChannelPatch {
+    name: String,
+}
+
+/// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
+const API_VERSION: i64 = 7;
+
+async fn version() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "version": API_VERSION }))
 }
 
 #[derive(Serialize)]
@@ -242,7 +290,7 @@ async fn guild_of_channel(db: &SqlitePool, channel_id: i64) -> Result<i64, Statu
     Ok(row.get::<i64, _>("guild_id"))
 }
 
-async fn load_guild(db: &SqlitePool, id: i64) -> Result<GuildDto, StatusCode> {
+async fn load_guild(db: &SqlitePool, id: i64, uid: i64) -> Result<GuildDto, StatusCode> {
     let g = sqlx::query("SELECT id, name, owner_id FROM guilds WHERE id = ?")
         .bind(id)
         .fetch_optional(db)
@@ -262,6 +310,8 @@ async fn load_guild(db: &SqlitePool, id: i64) -> Result<GuildDto, StatusCode> {
             .iter()
             .map(|r| ChannelDto { id: r.get("id"), name: r.get("name") })
             .collect(),
+        roles: load_roles(db, id).await?,
+        permissions: my_perms(db, id, uid).await?,
     })
 }
 
@@ -332,8 +382,13 @@ async fn presence_audience(db: &SqlitePool, uid: i64) -> Vec<i64> {
          WHERE status = 'accepted' AND (user_a = ? OR user_b = ?) \
          UNION \
          SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END AS fid FROM dm_channels \
-         WHERE user_a = ? OR user_b = ?",
+         WHERE user_a = ? OR user_b = ? \
+         UNION \
+         SELECT m2.user_id AS fid FROM members m1 JOIN members m2 ON m1.guild_id = m2.guild_id \
+         WHERE m1.user_id = ? AND m2.user_id != ?",
     )
+    .bind(uid)
+    .bind(uid)
     .bind(uid)
     .bind(uid)
     .bind(uid)
@@ -514,7 +569,7 @@ async fn list_guilds(
     .map_err(ise)?;
     let mut out = Vec::new();
     for r in rows {
-        out.push(load_guild(&s.db, r.get::<i64, _>("id")).await?);
+        out.push(load_guild(&s.db, r.get::<i64, _>("id"), user.id).await?);
     }
     Ok(Json(out))
 }
@@ -547,7 +602,7 @@ async fn create_guild(
         .execute(&s.db)
         .await
         .map_err(ise)?;
-    Ok(Json(load_guild(&s.db, gid).await?))
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
 }
 
 async fn create_channel(
@@ -556,14 +611,8 @@ async fn create_channel(
     Path(gid): Path<i64>,
     Json(b): Json<NameBody>,
 ) -> Result<Json<ChannelDto>, StatusCode> {
-    let row = sqlx::query("SELECT owner_id FROM guilds WHERE id = ?")
-        .bind(gid)
-        .fetch_optional(&s.db)
-        .await
-        .map_err(ise)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if row.get::<i64, _>("owner_id") != user.id {
-        return Err(StatusCode::FORBIDDEN); // seul le propriétaire crée des salons (pour l'instant)
+    if my_perms(&s.db, gid, user.id).await? & PERM_CHANNELS == 0 {
+        return Err(StatusCode::FORBIDDEN); // propriétaire ou rôle « gérer les salons » requis
     }
     let name = clean_channel_name(&b.name);
     if name.is_empty() || name.chars().count() > 50 {
@@ -619,13 +668,16 @@ async fn join_invite(
         .map_err(ise)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let gid: i64 = row.get("guild_id");
-    sqlx::query("INSERT OR IGNORE INTO members (guild_id, user_id) VALUES (?, ?)")
+    let res = sqlx::query("INSERT OR IGNORE INTO members (guild_id, user_id) VALUES (?, ?)")
         .bind(gid)
         .bind(user.id)
         .execute(&s.db)
         .await
         .map_err(ise)?;
-    Ok(Json(load_guild(&s.db, gid).await?))
+    if res.rows_affected() > 0 {
+        publish_guild(&s.tx, gid, serde_json::json!({ "type": "members_changed", "guild_id": gid }));
+    }
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
 }
 
 async fn channel_messages(
@@ -638,7 +690,7 @@ async fn channel_messages(
         return Err(StatusCode::FORBIDDEN);
     }
     let rows = sqlx::query(
-        "SELECT author_id, author, content, created_at FROM \
+        "SELECT id, author_id, author, content, created_at FROM \
          (SELECT * FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT 50) ORDER BY id ASC",
     )
     .bind(cid)
@@ -650,6 +702,7 @@ async fn channel_messages(
         .map(|r| {
             serde_json::json!({
                 "type": "message", "channel_id": cid,
+                "id": r.get::<i64, _>("id"),
                 "author_id": r.get::<i64, _>("author_id"),
                 "author": r.get::<String, _>("author"),
                 "content": r.get::<String, _>("content"),
@@ -1006,6 +1059,537 @@ async fn dm_read(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ---------- Rôles, membres, paramètres du serveur ----------
+
+async fn guild_owner(db: &SqlitePool, gid: i64) -> Result<i64, StatusCode> {
+    let r = sqlx::query("SELECT owner_id FROM guilds WHERE id = ?")
+        .bind(gid)
+        .fetch_optional(db)
+        .await
+        .map_err(ise)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(r.get::<i64, _>("owner_id"))
+}
+
+/// Permissions d'un utilisateur dans un serveur : le propriétaire a tout, les autres cumulent leurs rôles.
+async fn my_perms(db: &SqlitePool, gid: i64, uid: i64) -> Result<i64, StatusCode> {
+    if guild_owner(db, gid).await? == uid {
+        return Ok(PERM_ALL);
+    }
+    let rows = sqlx::query(
+        "SELECT r.permissions AS p FROM member_roles mr JOIN roles r ON r.id = mr.role_id \
+         WHERE r.guild_id = ? AND mr.user_id = ?",
+    )
+    .bind(gid)
+    .bind(uid)
+    .fetch_all(db)
+    .await
+    .map_err(ise)?;
+    Ok(rows.iter().fold(0i64, |acc, r| acc | r.get::<i64, _>("p")))
+}
+
+/// Position du rôle le plus haut d'un utilisateur (le propriétaire est au-dessus de tout).
+async fn my_top(db: &SqlitePool, gid: i64, uid: i64) -> Result<i64, StatusCode> {
+    if guild_owner(db, gid).await? == uid {
+        return Ok(i64::MAX);
+    }
+    let r = sqlx::query(
+        "SELECT MAX(r.position) AS top FROM member_roles mr JOIN roles r ON r.id = mr.role_id \
+         WHERE r.guild_id = ? AND mr.user_id = ?",
+    )
+    .bind(gid)
+    .bind(uid)
+    .fetch_one(db)
+    .await
+    .map_err(ise)?;
+    Ok(r.try_get::<Option<i64>, _>("top").ok().flatten().unwrap_or(i64::MIN))
+}
+
+fn role_from_row(r: &sqlx::sqlite::SqliteRow) -> RoleDto {
+    RoleDto {
+        id: r.get("id"),
+        name: r.get("name"),
+        color: r.get("color"),
+        hoist: r.get::<i64, _>("hoist") != 0,
+        permissions: r.get("permissions"),
+        position: r.get("position"),
+    }
+}
+
+async fn load_roles(db: &SqlitePool, gid: i64) -> Result<Vec<RoleDto>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT id, name, color, hoist, permissions, position FROM roles \
+         WHERE guild_id = ? ORDER BY position DESC, id",
+    )
+    .bind(gid)
+    .fetch_all(db)
+    .await
+    .map_err(ise)?;
+    Ok(rows.iter().map(role_from_row).collect())
+}
+
+async fn load_role(db: &SqlitePool, gid: i64, rid: i64) -> Result<RoleDto, StatusCode> {
+    let r = sqlx::query(
+        "SELECT id, name, color, hoist, permissions, position FROM roles WHERE id = ? AND guild_id = ?",
+    )
+    .bind(rid)
+    .bind(gid)
+    .fetch_optional(db)
+    .await
+    .map_err(ise)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(role_from_row(&r))
+}
+
+fn valid_color(c: &str) -> bool {
+    c.is_empty() || (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit()))
+}
+
+fn valid_role_name(n: &str) -> bool {
+    let len = n.chars().count();
+    (1..=32).contains(&len)
+}
+
+fn roles_changed(s: &AppState, gid: i64) {
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "roles_changed", "guild_id": gid }));
+}
+
+async fn get_guild(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+) -> Result<Json<GuildDto>, StatusCode> {
+    if !is_member(&s.db, gid, user.id).await {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
+}
+
+async fn update_guild(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+    Json(b): Json<GuildPatch>,
+) -> Result<Json<GuildDto>, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_GUILD == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if let Some(name) = b.name {
+        let name = name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 50 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        sqlx::query("UPDATE guilds SET name = ? WHERE id = ?")
+            .bind(&name)
+            .bind(gid)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+        publish_guild(&s.tx, gid, serde_json::json!({ "type": "guild_updated", "guild_id": gid }));
+    }
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
+}
+
+async fn list_members(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
+    if !is_member(&s.db, gid, user.id).await {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let rows = sqlx::query(
+        "SELECT u.id AS uid, u.username AS username, u.discriminator AS disc \
+         FROM members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = ?",
+    )
+    .bind(gid)
+    .fetch_all(&s.db)
+    .await
+    .map_err(ise)?;
+    let role_rows = sqlx::query(
+        "SELECT mr.user_id AS uid, mr.role_id AS rid FROM member_roles mr \
+         JOIN roles r ON r.id = mr.role_id WHERE r.guild_id = ?",
+    )
+    .bind(gid)
+    .fetch_all(&s.db)
+    .await
+    .map_err(ise)?;
+    let mut by_user: HashMap<i64, Vec<i64>> = HashMap::new();
+    for r in &role_rows {
+        by_user.entry(r.get::<i64, _>("uid")).or_default().push(r.get::<i64, _>("rid"));
+    }
+    let out = rows
+        .iter()
+        .map(|r| {
+            let uid: i64 = r.get("uid");
+            serde_json::json!({
+                "id": uid,
+                "username": r.get::<String, _>("username"),
+                "discriminator": r.get::<String, _>("disc"),
+                "online": is_online(&s, uid),
+                "role_ids": by_user.get(&uid).cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Json(out))
+}
+
+async fn create_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+    Json(b): Json<RoleBody>,
+) -> Result<Json<RoleDto>, StatusCode> {
+    let perms = my_perms(&s.db, gid, user.id).await?;
+    if perms & PERM_ROLES == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let name = b.name.unwrap_or_else(|| "nouveau rôle".to_string()).trim().to_string();
+    let color = b.color.unwrap_or_default();
+    if !valid_role_name(&name) || !valid_color(&color) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let wanted = b.permissions.unwrap_or(0) & PERM_ALL;
+    if wanted & !perms != 0 {
+        return Err(StatusCode::FORBIDDEN); // on ne peut pas accorder ce qu'on n'a pas
+    }
+    // un nouveau rôle se place tout en bas de la hiérarchie
+    let pos = sqlx::query("SELECT COALESCE(MIN(position), 1) - 1 AS p FROM roles WHERE guild_id = ?")
+        .bind(gid)
+        .fetch_one(&s.db)
+        .await
+        .map_err(ise)?
+        .get::<i64, _>("p");
+    let rid = sqlx::query(
+        "INSERT INTO roles (guild_id, name, color, hoist, permissions, position) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(gid)
+    .bind(&name)
+    .bind(&color)
+    .bind(b.hoist.unwrap_or(true) as i64)
+    .bind(wanted)
+    .bind(pos)
+    .execute(&s.db)
+    .await
+    .map_err(ise)?
+    .last_insert_rowid();
+    roles_changed(&s, gid);
+    Ok(Json(load_role(&s.db, gid, rid).await?))
+}
+
+async fn update_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path((gid, rid)): Path<(i64, i64)>,
+    Json(b): Json<RoleBody>,
+) -> Result<Json<RoleDto>, StatusCode> {
+    let perms = my_perms(&s.db, gid, user.id).await?;
+    if perms & PERM_ROLES == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let top = my_top(&s.db, gid, user.id).await?;
+    let role = load_role(&s.db, gid, rid).await?;
+    if role.position >= top {
+        return Err(StatusCode::FORBIDDEN); // on ne modifie que les rôles situés sous son propre rôle
+    }
+    let name = match &b.name {
+        Some(n) => n.trim().to_string(),
+        None => role.name.clone(),
+    };
+    let color = b.color.clone().unwrap_or_else(|| role.color.clone());
+    if !valid_role_name(&name) || !valid_color(&color) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let hoist = b.hoist.unwrap_or(role.hoist);
+    let new_perms = b.permissions.map(|p| p & PERM_ALL).unwrap_or(role.permissions);
+    if (new_perms & !role.permissions) & !perms != 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    sqlx::query("UPDATE roles SET name = ?, color = ?, hoist = ?, permissions = ? WHERE id = ? AND guild_id = ?")
+        .bind(&name)
+        .bind(&color)
+        .bind(hoist as i64)
+        .bind(new_perms)
+        .bind(rid)
+        .bind(gid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    roles_changed(&s, gid);
+    Ok(Json(load_role(&s.db, gid, rid).await?))
+}
+
+async fn delete_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path((gid, rid)): Path<(i64, i64)>,
+) -> Result<StatusCode, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_ROLES == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let top = my_top(&s.db, gid, user.id).await?;
+    let role = load_role(&s.db, gid, rid).await?;
+    if role.position >= top {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    sqlx::query("DELETE FROM member_roles WHERE role_id = ?")
+        .bind(rid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    sqlx::query("DELETE FROM roles WHERE id = ? AND guild_id = ?")
+        .bind(rid)
+        .bind(gid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    roles_changed(&s, gid);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Monte ou descend un rôle d'un cran en l'échangeant avec son voisin.
+async fn move_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path((gid, rid)): Path<(i64, i64)>,
+    Json(b): Json<MoveBody>,
+) -> Result<StatusCode, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_ROLES == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let top = my_top(&s.db, gid, user.id).await?;
+    let roles = load_roles(&s.db, gid).await?; // du plus haut au plus bas
+    let idx = roles.iter().position(|r| r.id == rid).ok_or(StatusCode::NOT_FOUND)?;
+    let target = idx as i64 - b.delta.signum();
+    if target < 0 || target >= roles.len() as i64 {
+        return Ok(StatusCode::NO_CONTENT); // déjà tout en haut ou tout en bas
+    }
+    let (a, other) = (&roles[idx], &roles[target as usize]);
+    if a.position >= top || other.position >= top {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    sqlx::query("UPDATE roles SET position = ? WHERE id = ?")
+        .bind(other.position)
+        .bind(a.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    sqlx::query("UPDATE roles SET position = ? WHERE id = ?")
+        .bind(a.position)
+        .bind(other.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    roles_changed(&s, gid);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Vérifie qu'on peut donner ou retirer ce rôle à ce membre (permission + hiérarchie).
+async fn check_role_assignment(
+    s: &AppState,
+    gid: i64,
+    caller: i64,
+    target: i64,
+    rid: i64,
+) -> Result<(), StatusCode> {
+    if my_perms(&s.db, gid, caller).await? & PERM_ROLES == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !is_member(&s.db, gid, target).await {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let role = load_role(&s.db, gid, rid).await?;
+    let top = my_top(&s.db, gid, caller).await?;
+    if role.position >= top {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let caller_is_owner = guild_owner(&s.db, gid).await? == caller;
+    if !caller_is_owner && my_top(&s.db, gid, target).await? >= top {
+        return Err(StatusCode::FORBIDDEN); // on ne touche pas aux membres de rang égal ou supérieur
+    }
+    Ok(())
+}
+
+async fn assign_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path((gid, uid, rid)): Path<(i64, i64, i64)>,
+) -> Result<StatusCode, StatusCode> {
+    check_role_assignment(&s, gid, user.id, uid, rid).await?;
+    sqlx::query("INSERT OR IGNORE INTO member_roles (role_id, user_id) VALUES (?, ?)")
+        .bind(rid)
+        .bind(uid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    roles_changed(&s, gid);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn unassign_role(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path((gid, uid, rid)): Path<(i64, i64, i64)>,
+) -> Result<StatusCode, StatusCode> {
+    check_role_assignment(&s, gid, user.id, uid, rid).await?;
+    sqlx::query("DELETE FROM member_roles WHERE role_id = ? AND user_id = ?")
+        .bind(rid)
+        .bind(uid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    roles_changed(&s, gid);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- Gestion des salons (paramètres du serveur) ----------
+
+async fn rename_channel(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(cid): Path<i64>,
+    Json(b): Json<ChannelPatch>,
+) -> Result<StatusCode, StatusCode> {
+    let gid = guild_of_channel(&s.db, cid).await?;
+    if my_perms(&s.db, gid, user.id).await? & PERM_CHANNELS == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let name = clean_channel_name(&b.name);
+    if name.is_empty() || name.chars().count() > 50 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query("UPDATE channels SET name = ? WHERE id = ?")
+        .bind(&name)
+        .bind(cid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "channels_changed", "guild_id": gid }));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_channel(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(cid): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    let gid = guild_of_channel(&s.db, cid).await?;
+    if my_perms(&s.db, gid, user.id).await? & PERM_CHANNELS == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let count: i64 = sqlx::query("SELECT COUNT(*) AS n FROM channels WHERE guild_id = ?")
+        .bind(gid)
+        .fetch_one(&s.db)
+        .await
+        .map_err(ise)?
+        .get("n");
+    if count <= 1 {
+        return Err(StatusCode::BAD_REQUEST); // un serveur garde au moins un salon
+    }
+    sqlx::query("DELETE FROM message_mentions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)")
+        .bind(cid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    sqlx::query("DELETE FROM messages WHERE channel_id = ?")
+        .bind(cid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    sqlx::query("DELETE FROM channels WHERE id = ?")
+        .bind(cid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "channels_changed", "guild_id": gid }));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- Mentions ----------
+
+/// Cherche `needle` (déjà en minuscules) dans `hay` en exigeant des limites de mot :
+/// pas de lettre avant le « @ », et ni lettre, ni chiffre, ni « # » juste après.
+fn has_mention(hay: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = hay[start..].find(needle) {
+        let i = start + pos;
+        let before_ok = hay[..i].chars().next_back().map_or(true, |c| !c.is_alphanumeric());
+        let after_ok = hay[i + needle.len()..]
+            .chars()
+            .next()
+            .map_or(true, |c| !(c.is_alphanumeric() || c == '#' || c == '_'));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = i + needle.len();
+    }
+    false
+}
+
+/// Membres du serveur mentionnés dans un message : « @pseudo » ou « @pseudo#discriminant ».
+async fn find_mentions(db: &SqlitePool, gid: i64, author: i64, content: &str) -> Vec<i64> {
+    if !content.contains('@') {
+        return Vec::new();
+    }
+    let rows = sqlx::query(
+        "SELECT u.id AS uid, u.username AS username, u.discriminator AS disc \
+         FROM members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = ? AND u.id != ?",
+    )
+    .bind(gid)
+    .bind(author)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let hay = content.to_lowercase();
+    rows.iter()
+        .filter(|r| {
+            let name = r.get::<String, _>("username").to_lowercase();
+            let disc = r.get::<String, _>("disc").to_lowercase();
+            has_mention(&hay, &format!("@{name}#{disc}")) || has_mention(&hay, &format!("@{name}"))
+        })
+        .map(|r| r.get::<i64, _>("uid"))
+        .collect()
+}
+
+/// Les 10 dernières mentions de l'utilisateur.
+async fn list_mentions(
+    user: AuthUser,
+    State(s): State<AppState>,
+) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT m.id AS id, m.channel_id AS channel_id, c.guild_id AS guild_id, g.name AS guild_name, \
+                c.name AS channel_name, m.author_id AS author_id, m.author AS author, \
+                m.content AS content, m.created_at AS created_at \
+         FROM message_mentions mm \
+         JOIN messages m ON m.id = mm.message_id \
+         JOIN channels c ON c.id = m.channel_id \
+         JOIN guilds g ON g.id = c.guild_id \
+         JOIN members mb ON mb.guild_id = c.guild_id AND mb.user_id = mm.user_id \
+         WHERE mm.user_id = ? ORDER BY m.id DESC LIMIT 10",
+    )
+    .bind(user.id)
+    .fetch_all(&s.db)
+    .await
+    .map_err(ise)?;
+    let out = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<i64, _>("id"),
+                "channel_id": r.get::<i64, _>("channel_id"),
+                "guild_id": r.get::<i64, _>("guild_id"),
+                "guild_name": r.get::<String, _>("guild_name"),
+                "channel_name": r.get::<String, _>("channel_name"),
+                "author_id": r.get::<i64, _>("author_id"),
+                "author": r.get::<String, _>("author"),
+                "content": r.get::<String, _>("content"),
+                "ts": r.get::<i64, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(out))
+}
+
 // ---------- WebSocket ----------
 
 async fn ws_handler(
@@ -1112,7 +1696,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
                 continue;
             }
             let ts = now();
-            let _ = sqlx::query(
+            let Ok(res) = sqlx::query(
                 "INSERT INTO messages (channel_id, author_id, author, content, created_at) \
                  VALUES (?, ?, ?, ?, ?)",
             )
@@ -1122,13 +1706,26 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
             .bind(&content)
             .bind(ts)
             .execute(&db)
-            .await;
+            .await
+            else {
+                continue;
+            };
+            let mid = res.last_insert_rowid();
+            let mention_ids = find_mentions(&db, gid, uid, &content).await;
+            for m in &mention_ids {
+                let _ = sqlx::query("INSERT OR IGNORE INTO message_mentions (message_id, user_id) VALUES (?, ?)")
+                    .bind(mid)
+                    .bind(*m)
+                    .execute(&db)
+                    .await;
+            }
             publish_guild(
                 &tx,
                 gid,
                 serde_json::json!({
-                    "type": "message", "guild_id": gid, "channel_id": cid,
-                    "author_id": uid, "author": author, "content": content, "ts": ts
+                    "type": "message", "id": mid, "guild_id": gid, "channel_id": cid,
+                    "author_id": uid, "author": author, "content": content, "ts": ts,
+                    "mention_ids": mention_ids
                 }),
             );
         }
@@ -1272,6 +1869,23 @@ async fn main() {
             content TEXT NOT NULL,
             created_at INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS idx_dm_messages ON dm_messages (dm_id, id)",
+        "CREATE TABLE IF NOT EXISTS roles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '',
+            hoist INTEGER NOT NULL DEFAULT 1,
+            permissions INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS member_roles (
+            role_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            PRIMARY KEY (role_id, user_id))",
+        "CREATE TABLE IF NOT EXISTS message_mentions (
+            message_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            PRIMARY KEY (message_id, user_id))",
+        "CREATE INDEX IF NOT EXISTS idx_mentions_user ON message_mentions (user_id, message_id)",
         "CREATE TABLE IF NOT EXISTS dm_reads (
             dm_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -1299,6 +1913,18 @@ async fn main() {
         .route("/api/login", post(login))
         .route("/api/me", get(me))
         .route("/api/guilds", get(list_guilds).post(create_guild))
+        .route("/api/guilds/:id", get(get_guild).patch(update_guild))
+        .route("/api/guilds/:id/members", get(list_members))
+        .route("/api/guilds/:id/roles", post(create_role))
+        .route("/api/guilds/:id/roles/:role_id", patch(update_role).delete(delete_role))
+        .route("/api/guilds/:id/roles/:role_id/move", post(move_role))
+        .route(
+            "/api/guilds/:id/members/:user_id/roles/:role_id",
+            put(assign_role).delete(unassign_role),
+        )
+        .route("/api/mentions", get(list_mentions))
+        .route("/api/version", get(version))
+        .route("/api/channels/:id", patch(rename_channel).delete(delete_channel))
         .route("/api/guilds/:id/channels", post(create_channel))
         .route("/api/guilds/:id/invites", post(create_invite))
         .route("/api/invites/:code/join", post(join_invite))
@@ -1313,6 +1939,8 @@ async fn main() {
         .route("/api/dms/:id/read", post(dm_read))
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new("../client"))
+        // le navigateur revérifie les fichiers à chaque chargement (plus d'ancien app.js servi depuis le cache)
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
         .layer(CorsLayer::permissive()) // nécessaire pour la coque Tauri ; à restreindre plus tard
         .with_state(state);
 
