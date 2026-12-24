@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 8; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 8;
+window.ARCANE_JS = 9; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 9;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -37,7 +37,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 7;
+const CLIENT_API_VERSION = 8;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -830,6 +830,7 @@ function renderGuilds() {
     const b = el("button", "h-12 w-12 shrink-0 flex items-center justify-center font-medium transition-all active:scale-95 " +
       (active ? "rounded-xl bg-accent text-on" : "rounded-3xl bg-chat text-text hover:rounded-xl hover:bg-accent hover:text-on"), initials(g.name));
     b.title = g.name;
+    b.dataset.guildId = String(g.id);
     b.onclick = () => selectGuild(g.id);
     wrap.append(pill, b);
     nav.append(wrap);
@@ -1020,8 +1021,7 @@ function openJoinGuild() {
   });
 }
 
-function openCreateChannel() {
-  const g = currentGuild();
+function openCreateChannel(g = currentGuild()) {
   if (!g) return;
   ask({
     title: "Créer un salon textuel",
@@ -1032,6 +1032,7 @@ function openCreateChannel() {
       try {
         const c = await api(`/guilds/${g.id}/channels`, "POST", { name });
         if (!g.channels.some((x) => x.id === c.id)) g.channels.push(c);
+        if (g.id !== state.guildId) selectGuild(g.id);
         selectChannel(c.id);
         return null;
       } catch { return "Impossible de créer le salon."; }
@@ -1039,8 +1040,7 @@ function openCreateChannel() {
   });
 }
 
-async function openInvite() {
-  const g = currentGuild();
+async function openInvite(g = currentGuild()) {
   if (!g) return;
   try {
     const { code } = await api(`/guilds/${g.id}/invites`, "POST");
@@ -1065,8 +1065,7 @@ function openCtx(x, y) {
   m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px";
 }
 
-$("btn-home").addEventListener("contextmenu", (e) => { e.preventDefault(); openCtx(e.clientX, e.clientY); });
-document.addEventListener("contextmenu", (e) => { if (!e.target.closest("#btn-home")) closeCtx(); });
+// (menus du clic droit : voir le gestionnaire global « contextmenu » plus bas)
 document.addEventListener("click", closeCtx);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtx(); });
 window.addEventListener("blur", closeCtx);
@@ -1089,7 +1088,7 @@ $("auth-form").addEventListener("submit", (e) => { e.preventDefault(); auth(auth
 $("btn-register").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
 $("btn-home").addEventListener("click", showHome);
 $("btn-add-guild").addEventListener("click", openCreateGuild);
-$("btn-add-channel").addEventListener("click", openCreateChannel);
+$("btn-add-channel").addEventListener("click", () => openCreateChannel());
 $("btn-find").addEventListener("click", openFind);
 $("btn-new-dm").addEventListener("click", openFind);
 $("nav-friends").addEventListener("click", () => { state.homeMode = "friends"; state.dmId = null; renderHomeAll(); });
@@ -1274,11 +1273,11 @@ function memberRow(g, m, dim) {
     crown.title = "Propriétaire";
     row.append(crown);
   }
-  row.onclick = () => openMemberMenu(row, g, m);
+  row.dataset.memberId = String(m.id); // clic droit : menu du membre
   return row;
 }
 
-function openMemberMenu(anchor, g, m) {
+function memberMenuItems(g, m) {
   const me = m.id === state.userId;
   const f = state.friends;
   const known = [...f.friends, ...f.incoming, ...f.outgoing].some((u) => u.id === m.id);
@@ -1290,7 +1289,7 @@ function openMemberMenu(anchor, g, m) {
   }
   items.push(["Copier l'identifiant", "ph-copy", () => copyText(tag)]);
   if (canEditMember(g, m)) items.push("-", ["Gérer les rôles", "ph-shield", () => openGuildSettings("members")]);
-  openMenu(anchor, items, "left");
+  return items;
 }
 
 function applyMembersPanel() {
@@ -1305,8 +1304,7 @@ $("btn-members").addEventListener("click", () => { state.showMembers = !state.sh
 let menuAnchor = null;
 function closeMenu() { $("menu").classList.add("hidden"); menuAnchor = null; }
 /** items : [libellé, icône, action, "bad"?] ou "-" pour un séparateur. */
-function openMenu(anchor, items, side = "below") {
-  if (menuAnchor === anchor && !$("menu").classList.contains("hidden")) { closeMenu(); return; }
+function fillMenu(items) {
   const m = $("menu");
   m.replaceChildren();
   for (const it of items) {
@@ -1318,35 +1316,78 @@ function openMenu(anchor, items, side = "below") {
     b.onclick = () => { closeMenu(); fn(); };
     m.append(b);
   }
+  return m;
+}
+function placeMenu(m, x, y) {
+  m.classList.remove("hidden");
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px";
+}
+/** items : [libellé, icône, action, "bad"?] ou "-" pour un séparateur. Ouvert sous (ou à gauche de) un élément. */
+function openMenu(anchor, items, side = "below") {
+  if (menuAnchor === anchor && !$("menu").classList.contains("hidden")) { closeMenu(); return; }
+  const m = fillMenu(items);
   menuAnchor = anchor;
   m.classList.remove("hidden");
   const r = anchor.getBoundingClientRect();
-  const x = side === "left" ? r.left - m.offsetWidth - 8 : r.left;
-  const y = side === "left" ? r.top : r.bottom + 4;
-  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px";
-  m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px";
+  placeMenu(m, side === "left" ? r.left - m.offsetWidth - 8 : r.left, side === "left" ? r.top : r.bottom + 4);
+}
+/** Ouvre le menu à la position du curseur (clic droit). */
+function openMenuAt(x, y, items) {
+  const m = fillMenu(items);
+  menuAnchor = null;
+  placeMenu(m, x, y);
 }
 document.addEventListener("click", (e) => {
   if (menuAnchor && e.composedPath().includes(menuAnchor)) return; // le clic qui a ouvert le menu
   closeMenu();
 });
 
+function guildMenuItems(g) {
+  const items = [["Inviter des gens", "ph-user-plus", () => openInvite(g)]];
+  if (can(g, PERM.CHANNELS)) items.push(["Créer un salon", "ph-plus-circle", () => openCreateChannel(g)]);
+  if (can(g, PERM.GUILD) || can(g, PERM.ROLES) || can(g, PERM.CHANNELS)) {
+    items.push("-", ["Paramètres du serveur", "ph-gear", () => openGuildSettings(undefined, g)]);
+  }
+  return items;
+}
 $("guild-menu-btn").addEventListener("click", () => {
   const g = currentGuild();
-  if (!g) return;
-  const items = [["Inviter des gens", "ph-user-plus", openInvite]];
-  if (can(g, PERM.CHANNELS)) items.push(["Créer un salon", "ph-plus-circle", openCreateChannel]);
-  if (can(g, PERM.GUILD) || can(g, PERM.ROLES)) items.push("-", ["Paramètres du serveur", "ph-gear", () => openGuildSettings()]);
-  openMenu($("guild-menu-btn"), items, "below");
+  if (g) openMenu($("guild-menu-btn"), guildMenuItems(g), "below");
 });
+
+// Le menu contextuel du navigateur est remplacé par celui d'Arcane.
+// Exception : les champs de saisie gardent le menu natif (copier / coller).
+document.addEventListener("contextmenu", (e) => {
+  const t = e.target && e.target.closest ? e.target : null;
+  if (t && t.closest("input, textarea, select, [contenteditable='true']")) { closeCtx(); closeMenu(); return; }
+  e.preventDefault();
+  closeCtx();
+  closeMenu();
+  if (!t || document.querySelector("dialog[open]")) return; // pas de menu sous une fenêtre ouverte
+  if (t.closest("#btn-home")) { openCtx(e.clientX, e.clientY); return; }
+  const guildBtn = t.closest("[data-guild-id]");
+  if (guildBtn) {
+    const g = state.guilds.find((x) => x.id === Number(guildBtn.dataset.guildId));
+    if (g) openMenuAt(e.clientX, e.clientY, guildMenuItems(g));
+    return;
+  }
+  const memberRow = t.closest("[data-member-id]");
+  if (memberRow) {
+    const g = currentGuild();
+    const m = g && guildMembers(g.id).find((x) => x.id === Number(memberRow.dataset.memberId));
+    if (g && m) openMenuAt(e.clientX, e.clientY, memberMenuItems(g, m));
+  }
+});
+window.addEventListener("blur", closeMenu);
 
 // ----- Paramètres du serveur : aperçu, rôles, membres -----
 const gs = { gid: null, tab: "overview", roleId: null, draft: null, pickFor: null, msg: "", msgBad: false };
 const gsOpen = () => $("guild-settings").open;
 
-function openGuildSettings(tab) {
-  const g = currentGuild();
+async function openGuildSettings(tab, g = currentGuild()) {
   if (!g) return;
+  await ensureMembers(g.id); // nécessaire pour calculer la hiérarchie des rôles
   Object.assign(gs, { gid: g.id, tab: tab || (can(g, PERM.GUILD) ? "overview" : can(g, PERM.CHANNELS) ? "channels" : "roles"), roleId: null, draft: null, pickFor: null, msg: "", msgBad: false });
   renderGuildSettings();
   if (!gsOpen()) $("guild-settings").showModal();
@@ -1401,8 +1442,54 @@ function renderGuildSettings() {
   else renderGsMembers(g, body);
 }
 
+/** Réordonnancement des salons par glisser-déposer (souris ou tactile), sans dépendre du glisser-déposer natif. */
+function enableChannelSort(list, g) {
+  list.querySelectorAll(".sort-handle").forEach((handle) => {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const row = handle.closest("[data-channel-id]");
+      const body = $("gs-body");
+      row.classList.add("sort-dragging");
+      document.body.classList.add("sorting");
+      const move = (ev) => {
+        const br = body.getBoundingClientRect();
+        if (ev.clientY < br.top + 36) body.scrollTop -= 14;
+        else if (ev.clientY > br.bottom - 36) body.scrollTop += 14;
+        const before = [...list.children].filter((r) => r !== row).find((r) => {
+          const b = r.getBoundingClientRect();
+          return ev.clientY < b.top + b.height / 2;
+        });
+        if (before) { if (row.nextElementSibling !== before) list.insertBefore(row, before); }
+        else if (list.lastElementChild !== row) list.append(row);
+      };
+      const done = async () => {
+        document.removeEventListener("pointermove", move);
+        document.removeEventListener("pointerup", done);
+        document.removeEventListener("pointercancel", done);
+        row.classList.remove("sort-dragging");
+        document.body.classList.remove("sorting");
+        const ids = [...list.children].map((r) => Number(r.dataset.channelId));
+        if (ids.join() === g.channels.map((c) => c.id).join()) return; // rien n'a bougé
+        g.channels = ids.map((id) => g.channels.find((c) => c.id === id));
+        renderChannels(); // la colonne des salons suit tout de suite
+        try {
+          await api(`/guilds/${g.id}/channels/order`, "PUT", { ids });
+          setGsMessage("Ordre enregistré.");
+        } catch {
+          setGsMessage("Impossible d'enregistrer l'ordre.", true);
+        }
+        await refreshGuild(g.id);
+      };
+      document.addEventListener("pointermove", move);
+      document.addEventListener("pointerup", done);
+      document.addEventListener("pointercancel", done);
+    });
+  });
+}
+
 function renderGsChannels(g, body) {
-  body.append(el("p", "mb-3 text-sm text-muted", "Crée, renomme ou supprime les salons textuels du serveur."));
+  body.append(el("p", "mb-3 text-sm text-muted", "Crée, renomme ou supprime les salons. Glisse la poignée à gauche d'un salon pour changer son ordre d'affichage."));
   const form = el("form", "mb-4 flex gap-2");
   const input = el("input", "field min-w-0 flex-1 rounded-lg px-4 py-2.5 text-sm outline-none");
   input.placeholder = "nouveau-salon";
@@ -1424,9 +1511,14 @@ function renderGsChannels(g, body) {
     }
   };
   body.append(form);
+  const list = el("div");
   for (const c of g.channels) {
-    const row = el("div", "flex items-center gap-2 border-t border-line py-2");
-    row.append(el("i", "ph ph-hash shrink-0 text-lg text-muted"));
+    const row = el("div", "flex items-center gap-2 border-t border-line bg-chat py-2");
+    row.dataset.channelId = String(c.id);
+    const handle = el("span", "sort-handle flex h-8 w-6 shrink-0 items-center justify-center text-muted");
+    handle.title = "Glisser pour réordonner";
+    handle.append(el("i", "ph ph-dots-six-vertical text-xl"));
+    row.append(handle, el("i", "ph ph-hash shrink-0 text-lg text-muted"));
     const name = el("input", "field min-w-0 flex-1 rounded px-3 py-1.5 text-sm outline-none");
     name.value = c.name;
     name.maxLength = 50;
@@ -1457,8 +1549,10 @@ function renderGsChannels(g, body) {
     del.disabled = g.channels.length <= 1;
     if (del.disabled) del.className += " opacity-40";
     row.append(name, save, del);
-    body.append(row);
+    list.append(row);
   }
+  body.append(list);
+  enableChannelSort(list, g);
   body.append(gsMessage());
 }
 

@@ -263,6 +263,12 @@ select.field option { background-color: var(--field-solid); color: var(--field-t
 #inbox { border-radius: 12px; }
 #menu:not(.hidden), #inbox:not(.hidden) { animation: fx-pop .12s ease-out; }
 
+/* Réordonnancement des salons (paramètres du serveur) */
+.sort-handle { cursor: grab; touch-action: none; user-select: none; }
+.sort-dragging { position: relative; z-index: 2; box-shadow: var(--dlg-fx); border-radius: 8px; opacity: .9; }
+.sort-dragging .sort-handle { cursor: grabbing; }
+body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !important; }
+
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

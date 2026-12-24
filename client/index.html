@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arcane</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%235865f2'/%3E%3Cpath d='M16 6 25 26M16 6 7 26M10.5 20h11' stroke='white' stroke-width='3' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="output.css?v=8" />
+  <link rel="stylesheet" href="output.css?v=9" />
   <!-- Phosphor Icons (version Web), copiés localement par « npm install » -->
   <link rel="stylesheet" href="vendor/phosphor/regular/style.css" />
   <link rel="stylesheet" href="vendor/phosphor/fill/style.css" />
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=9" />
 </head>
 <body class="h-screen overflow-hidden bg-chat font-sans text-text">
 
@@ -290,15 +290,15 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
   <script>
     // Contrôle : le app.js chargé doit être de la même version que cette page (sinon cache périmé ou ancien fichier).
     window.addEventListener("load", function () {
-      if (window.ARCANE_JS === 8) return;
+      if (window.ARCANE_JS === 9) return;
       var b = document.getElementById("banner");
       var t = document.getElementById("banner-text");
       if (!b || !t) return;
-      t.textContent = "Le fichier app.js chargé n'est pas à jour (version " + (window.ARCANE_JS || "ancienne") + ", attendue : 8). " +
+      t.textContent = "Le fichier app.js chargé n'est pas à jour (version " + (window.ARCANE_JS || "ancienne") + ", attendue : 9). " +
         "Vérifie que client/app.js a bien été remplacé, puis recharge en vidant le cache (Ctrl+Maj+R).";
       b.hidden = false;
     });

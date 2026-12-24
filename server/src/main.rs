@@ -156,8 +156,13 @@ struct ChannelPatch {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct ChannelOrder {
+    ids: Vec<i64>, // tous les salons du serveur, dans le nouvel ordre d'affichage
+}
+
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 7;
+const API_VERSION: i64 = 8;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -297,7 +302,7 @@ async fn load_guild(db: &SqlitePool, id: i64, uid: i64) -> Result<GuildDto, Stat
         .await
         .map_err(ise)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let rows = sqlx::query("SELECT id, name FROM channels WHERE guild_id = ? ORDER BY id")
+    let rows = sqlx::query("SELECT id, name FROM channels WHERE guild_id = ? ORDER BY position, id")
         .bind(id)
         .fetch_all(db)
         .await
@@ -597,7 +602,7 @@ async fn create_guild(
         .execute(&s.db)
         .await
         .map_err(ise)?;
-    sqlx::query("INSERT INTO channels (guild_id, name) VALUES (?, 'général')")
+    sqlx::query("INSERT INTO channels (guild_id, name, position) VALUES (?, 'général', 1)")
         .bind(gid)
         .execute(&s.db)
         .await
@@ -618,9 +623,13 @@ async fn create_channel(
     if name.is_empty() || name.chars().count() > 50 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let cid = sqlx::query("INSERT INTO channels (guild_id, name) VALUES (?, ?)")
-        .bind(gid)
-        .bind(&name)
+    let cid = sqlx::query(
+        "INSERT INTO channels (guild_id, name, position) \
+         VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM channels WHERE guild_id = ?))",
+    )
+    .bind(gid)
+    .bind(&name)
+    .bind(gid)
         .execute(&s.db)
         .await
         .map_err(ise)?
@@ -1505,6 +1514,41 @@ async fn delete_channel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Enregistre le nouvel ordre d'affichage des salons (glisser-déposer dans les paramètres du serveur).
+async fn reorder_channels(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+    Json(b): Json<ChannelOrder>,
+) -> Result<StatusCode, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_CHANNELS == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let rows = sqlx::query("SELECT id FROM channels WHERE guild_id = ?")
+        .bind(gid)
+        .fetch_all(&s.db)
+        .await
+        .map_err(ise)?;
+    let mut existing: Vec<i64> = rows.iter().map(|r| r.get::<i64, _>("id")).collect();
+    let mut wanted = b.ids.clone();
+    existing.sort();
+    wanted.sort();
+    if existing != wanted {
+        return Err(StatusCode::BAD_REQUEST); // la liste doit contenir exactement les salons du serveur
+    }
+    for (i, id) in b.ids.iter().enumerate() {
+        sqlx::query("UPDATE channels SET position = ? WHERE id = ? AND guild_id = ?")
+            .bind(i as i64)
+            .bind(*id)
+            .bind(gid)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+    }
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "channels_changed", "guild_id": gid }));
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---------- Mentions ----------
 
 /// Cherche `needle` (déjà en minuscules) dans `hay` en exigeant des limites de mot :
@@ -1815,6 +1859,28 @@ async fn main() {
         mig.commit().await.unwrap();
     }
 
+    // Migration 3 : ordre d'affichage des salons (les salons existants gardent leur ordre de création)
+    let channels_exists = sqlx::query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channels'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    let has_position = sqlx::query("SELECT 1 FROM pragma_table_info('channels') WHERE name = 'position'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    if channels_exists && !has_position {
+        sqlx::query("ALTER TABLE channels ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE channels SET position = id")
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     for q in [
         "CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1834,7 +1900,8 @@ async fn main() {
         "CREATE TABLE IF NOT EXISTS channels (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             guild_id INTEGER NOT NULL,
-            name TEXT NOT NULL)",
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS invites (
             code TEXT PRIMARY KEY,
             guild_id INTEGER NOT NULL,
@@ -1926,6 +1993,7 @@ async fn main() {
         .route("/api/version", get(version))
         .route("/api/channels/:id", patch(rename_channel).delete(delete_channel))
         .route("/api/guilds/:id/channels", post(create_channel))
+        .route("/api/guilds/:id/channels/order", put(reorder_channels))
         .route("/api/guilds/:id/invites", post(create_invite))
         .route("/api/invites/:code/join", post(join_invite))
         .route("/api/channels/:id/messages", get(channel_messages))
