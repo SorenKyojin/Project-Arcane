@@ -269,6 +269,54 @@ select.field option { background-color: var(--field-solid); color: var(--field-t
 .sort-dragging .sort-handle { cursor: grabbing; }
 body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !important; }
 
+/* ---------- Barres de défilement discrètes ---------- */
+html { color-scheme: dark; }
+html[data-theme="aero"] { color-scheme: light; }
+:root { --sb-thumb: rgb(255 255 255 / .14); --sb-thumb-hover: rgb(255 255 255 / .28); }
+html[data-theme="arcane"] { --sb-thumb: rgb(140 150 255 / .20); --sb-thumb-hover: rgb(140 150 255 / .38); }
+html[data-theme="lueur"]  { --sb-thumb: rgb(52 211 153 / .22); --sb-thumb-hover: rgb(52 211 153 / .42); }
+html[data-theme="aero"]   { --sb-thumb: rgb(40 100 160 / .30); --sb-thumb-hover: rgb(40 100 160 / .52); }
+::-webkit-scrollbar { width: 12px; height: 12px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb { background: var(--sb-thumb); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; min-height: 40px; }
+::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover); background-clip: content-box; }
+@supports (-moz-appearance: none) { * { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; } }
+
+/* ---------- Profils : images cadrées, éditeur, carte ---------- */
+.crop-box { position: relative; overflow: hidden; container-type: size; }
+.crop-img {
+  position: absolute; left: 50%; top: 50%; max-width: none; object-fit: cover; user-select: none; pointer-events: none;
+  transform: translate(-50%, -50%) rotate(calc(var(--r, 0) * 1deg)) scale(var(--s, 1));
+  transform: translate(-50%, -50%) translate(calc(var(--x, 0) * 100cqw), calc(var(--y, 0) * 100cqh)) rotate(calc(var(--r, 0) * 1deg)) scale(var(--s, 1));
+  transform-origin: center;
+}
+.crop-edit { cursor: grab; touch-action: none; background: rgb(0 0 0 / .35); box-shadow: inset 0 0 0 1px var(--edge); }
+.crop-edit:active { cursor: grabbing; }
+.banner-box { width: 100%; aspect-ratio: 5 / 2; }
+.profile-card { width: 100%; overflow: hidden; border-radius: 14px; box-shadow: var(--dlg-fx); }
+.profile-card-avatar {
+  position: relative; width: 84px; height: 84px; margin-top: -42px; margin-bottom: 8px; overflow: hidden;
+  border-radius: 9999px; border: 5px solid rgb(var(--c-menu)); background: rgb(var(--c-accent)); container-type: size;
+}
+.avatar-choice { width: 3rem; height: 3rem; overflow: hidden; border-radius: 9999px; transition: transform .12s; }
+.avatar-choice:hover { transform: scale(1.06); }
+.avatar-choice img { width: 100%; height: 100%; object-fit: cover; }
+.avatar-choice.is-on { box-shadow: 0 0 0 2px rgb(var(--c-chat)), 0 0 0 4px rgb(var(--c-accent)); }
+.color-swatch { width: 3.5rem; height: 2.25rem; padding: 0; border: 0; border-radius: .375rem; background: transparent; cursor: pointer; }
+input[type="range"] { accent-color: rgb(var(--c-accent)); }
+
+/* éditeur de dégradé */
+.grad-handle {
+  position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 9999px;
+  border: 3px solid #fff; box-shadow: 0 1px 5px rgb(0 0 0 / .55); cursor: grab; touch-action: none;
+}
+.grad-handle .grad-color { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+
+/* pseudonyme animé */
+@keyframes name-shift { 0% { background-position: 0% 50%; } 100% { background-position: 100% 50%; } }
+.name-anim { animation: name-shift 5s ease-in-out infinite alternate; }
+
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

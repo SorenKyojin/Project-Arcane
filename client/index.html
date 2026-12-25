@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Arcane</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%235865f2'/%3E%3Cpath d='M16 6 25 26M16 6 7 26M10.5 20h11' stroke='white' stroke-width='3' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="output.css?v=9" />
+  <link rel="stylesheet" href="output.css?v=10" />
   <!-- Phosphor Icons (version Web), copiés localement par « npm install » -->
   <link rel="stylesheet" href="vendor/phosphor/regular/style.css" />
   <link rel="stylesheet" href="vendor/phosphor/fill/style.css" />
-  <link rel="stylesheet" href="style.css?v=9" />
+  <link rel="stylesheet" href="style.css?v=10" />
 </head>
 <body class="h-screen overflow-hidden bg-chat font-sans text-text">
 
@@ -28,7 +28,7 @@
       <label class="block text-xs font-semibold text-muted">Serveur
         <input id="server" class="field mt-1 w-full rounded p-2.5 outline-none" placeholder="http://localhost:3000" />
       </label>
-      <label class="block text-xs font-semibold text-muted"><span id="username-label">Pseudo ou identifiant (pseudo#discriminant)</span>
+      <label class="block text-xs font-semibold text-muted"><span id="username-label">Identifiant (pseudo#discriminant)</span>
         <input id="username" required class="field mt-1 w-full rounded p-2.5 outline-none" />
       </label>
       <label id="disc-label" class="hidden block text-xs font-semibold text-muted">Discriminant (facultatif)
@@ -235,6 +235,7 @@
           </div>
           <button id="btn-copy-tag" type="button" class="flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 text-sm text-muted transition-colors hover:bg-hov hover:text-hi"><i class="ph ph-copy"></i><span>Copier</span></button>
         </div>
+        <button id="btn-edit-profile" type="button" class="mt-2 flex w-full items-center justify-center gap-2 rounded bg-hov2 px-3 py-2 text-sm text-hi transition-colors hover:bg-hov"><i class="ph ph-user-circle text-lg"></i>Modifier mon profil</button>
       </section>
       <section>
         <p class="mb-2 text-xs font-semibold uppercase text-muted">Thème</p>
@@ -275,6 +276,28 @@
     </div>
   </dialog>
 
+  <!-- Éditeur de profil -->
+  <dialog id="profile-editor" class="h-[42rem] max-h-[92vh] w-[64rem] max-w-[96vw] overflow-hidden rounded-md bg-chat p-0 text-text">
+    <div class="flex h-full">
+      <div class="flex min-w-0 flex-1 flex-col">
+        <div class="flex items-center justify-between px-6 pt-5">
+          <h2 class="text-xl font-semibold text-hi">Modifier mon profil</h2>
+          <button id="pe-close" title="Fermer" class="rounded-full p-1.5 text-muted transition-colors hover:bg-hov hover:text-hi"><i class="ph ph-x text-xl"></i></button>
+        </div>
+        <div id="pe-body" class="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-4"></div>
+        <div class="flex items-center justify-end gap-3 border-t border-line px-6 py-3">
+          <p id="pe-msg" class="mr-auto text-sm text-muted"></p>
+          <button id="pe-cancel" type="button" class="px-4 py-2 text-sm hover:underline">Annuler</button>
+          <button id="pe-save" type="button" class="btn-primary rounded bg-accent px-4 py-2 text-sm font-medium text-on">Enregistrer</button>
+        </div>
+      </div>
+      <aside class="w-[22rem] shrink-0 overflow-y-auto bg-side p-5">
+        <p class="mb-3 text-xs font-semibold uppercase text-muted">Aperçu</p>
+        <div id="pe-preview"></div>
+      </aside>
+    </div>
+  </dialog>
+
   <!-- Boîte de dialogue générique -->
   <dialog id="modal" class="w-96 max-w-[92vw] rounded-md bg-chat p-6 text-text">
     <form id="modal-form" class="space-y-4">
@@ -290,15 +313,15 @@
     </form>
   </dialog>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
   <script>
     // Contrôle : le app.js chargé doit être de la même version que cette page (sinon cache périmé ou ancien fichier).
     window.addEventListener("load", function () {
-      if (window.ARCANE_JS === 9) return;
+      if (window.ARCANE_JS === 10) return;
       var b = document.getElementById("banner");
       var t = document.getElementById("banner-text");
       if (!b || !t) return;
-      t.textContent = "Le fichier app.js chargé n'est pas à jour (version " + (window.ARCANE_JS || "ancienne") + ", attendue : 9). " +
+      t.textContent = "Le fichier app.js chargé n'est pas à jour (version " + (window.ARCANE_JS || "ancienne") + ", attendue : 10). " +
         "Vérifie que client/app.js a bien été remplacé, puis recharge en vidant le cache (Ctrl+Maj+R).";
       b.hidden = false;
     });

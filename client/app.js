@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 9; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 9;
+window.ARCANE_JS = 10; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 10;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -31,13 +31,14 @@ const state = {
   friends: emptyFriends(), dms: [],
   members: new Map(),    // id de serveur -> membres (rôles et présence)
   mentions: [], events: [], showMembers: true,
+  profiles: new Map(),   // id d'utilisateur -> profil (undefined : pas encore chargé, null : introuvable)
 };
 let ws = null;
 let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 8;
+const CLIENT_API_VERSION = 9;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -365,7 +366,7 @@ async function start(base, token, opts = {}) {
   Object.assign(state, {
     base, token, me: null, userId: null, guilds: [], guildId: null, channelId: null,
     homeMode: "friends", dmId: null, tab: "online", friends: emptyFriends(), dms: [],
-    members: new Map(), mentions: [], events: [],
+    members: new Map(), mentions: [], events: [], profiles: new Map(),
   });
   state.unread.clear();
   connectWs();
@@ -384,9 +385,8 @@ async function start(base, token, opts = {}) {
   const tag = `${state.me.username}#${state.me.discriminator}`;
   $("auth").classList.add("hidden");
   $("app").classList.remove("hidden");
-  $("me-name").textContent = state.me.username;
   $("me-sub").textContent = "#" + state.me.discriminator;
-  $("me-avatar").textContent = state.me.username.slice(0, 1).toUpperCase();
+  refreshOwnProfileUi();
   $("me-tag").textContent = tag;
   $("my-tag-inline").textContent = tag;
   checkServerVersion();
@@ -456,6 +456,10 @@ function onEvent(ev) {
     case "members_changed":
     case "channels_changed":
     case "guild_updated": refreshGuild(ev.guild_id); break;
+    case "profile_updated":
+      state.profiles.delete(ev.user_id);
+      ensureProfiles([ev.user_id]);
+      break;
     case "presence": setPresence(ev.user_id, ev.online); break;
     case "friends_changed": loadFriends(); break;
     case "dm_message": onDmMessage(ev); break;
@@ -529,7 +533,7 @@ function updateBadge() {
 function avatar(u, size, border) {
   const wrap = el("div", "relative shrink-0 " + size);
   wrap.append(
-    el("div", "flex h-full w-full items-center justify-center rounded-full bg-accent text-sm font-medium text-on", u.username.slice(0, 1).toUpperCase()),
+    avatarFace(u.id, u.username, "h-full w-full"),
     el("span", `absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${border} ` + (u.online ? "bg-ok" : "bg-muted")),
   );
   return wrap;
@@ -556,7 +560,7 @@ function renderHomeSidebar() {
       (active ? "bg-hov text-hi" : dm.unread ? "text-hi hover:bg-hov2" : "text-muted hover:bg-hov2 hover:text-text"));
     b.append(
       avatar(dm.user, "h-8 w-8", "border-side"),
-      el("span", "min-w-0 flex-1 truncate " + (dm.unread ? "font-semibold" : ""), dm.user.username),
+      nameSpan(dm.user.id, dm.user.username, "min-w-0 flex-1 truncate " + (dm.unread ? "font-semibold" : "")),
     );
     if (dm.unread) b.append(el("span", "rounded-full bg-bad px-1.5 text-xs font-semibold text-on", dm.unread > 99 ? "99+" : String(dm.unread)));
     b.onclick = () => openDm(dm.id);
@@ -572,9 +576,11 @@ function renderHomePane() {
   $("dm-view").classList.toggle("hidden", !dm);
   if (dm) {
     $("dm-avatar").replaceChildren(avatar(dm.user, "h-7 w-7", "border-chat"));
-    $("dm-title").textContent = dm.user.username;
-    $("dm-tag").textContent = "#" + dm.user.discriminator;
-    $("dm-input").placeholder = `Envoyer un message à @${dm.user.username}`;
+    $("dm-title").dataset.nameUid = String(dm.user.id);
+    $("dm-title").dataset.fallback = dm.user.username;
+    fillName($("dm-title"));
+    $("dm-tag").textContent = `${dm.user.username}#${dm.user.discriminator}`;
+    $("dm-input").placeholder = `Envoyer un message à ${displayName(dm.user.id, dm.user.username)}`;
   } else {
     renderFriendsView();
   }
@@ -617,8 +623,8 @@ function userRow(u, status, actions) {
   const row = el("div", "flex items-center gap-3 border-t border-line px-2 py-2.5 transition-colors hover:bg-hov2");
   const info = el("div", "min-w-0 flex-1");
   const name = el("div", "truncate");
-  name.append(el("span", "font-semibold text-hi", u.username), el("span", "text-sm text-muted", "#" + u.discriminator));
-  info.append(name, el("div", "text-xs text-muted", status));
+  name.append(nameSpan(u.id, u.username, "font-semibold text-hi"));
+  info.append(name, el("div", "text-xs text-muted", `${u.username}#${u.discriminator} · ${status}`));
   const acts = el("div", "flex gap-2");
   actions.forEach(([icon, title, fn, tone]) => acts.append(iconBtn(icon, title, fn, tone)));
   row.append(avatar(u, "h-10 w-10", "border-chat"), info, acts);
@@ -808,7 +814,7 @@ function onDmMessage(ev) {
   if (!mine && (!viewing || !document.hasFocus())) {
     playNotifySound();
     notifyDesktop({
-      title: dm.user.username,
+      title: displayName(dm.user.id, dm.user.username),
       body: ev.content,
       tag: `dm-${dm.id}`,
       onClick: () => openDm(dm.id),
@@ -905,11 +911,7 @@ function addMessage({ author, author_id, content, ts }, live = false, box = $("m
   const grouped = box.dataset.last === key;
   const row = el("div", (live ? "fx-message " : "") + "flex gap-4 px-4 transition-colors hover:bg-hov2 " + (grouped ? "py-0.5" : "mt-4 py-0.5"));
 
-  const left = el("div", "w-10 shrink-0");
-  if (!grouped) {
-    left.className += " h-10 rounded-full bg-accent text-on flex items-center justify-center font-medium";
-    left.textContent = author.slice(0, 1).toUpperCase();
-  }
+  const left = grouped ? el("div", "w-10 shrink-0") : avatarFace(author_id, author, "h-10 w-10 shrink-0 font-medium");
 
   const body = el("div", "min-w-0");
   if (!grouped) {
@@ -1157,6 +1159,652 @@ async function checkServerVersion() {
   }
 }
 
+// ---------- Profils : avatars, bannières, fonds et pseudonymes stylés ----------
+const DEFAULT_AVATARS = ["blobby1.png", "blobby2.png", "blobby3.png", "blobby4.png", "blobby5.png"];
+const FONT_STACKS = {
+  default: "",
+  serif: "Georgia, 'Times New Roman', serif",
+  mono: "Consolas, 'Courier New', monospace",
+  rounded: "'Arial Rounded MT Bold', Nunito, 'Trebuchet MS', sans-serif",
+  script: "'Segoe Script', 'Brush Script MT', 'Snell Roundhand', cursive",
+  display: "Impact, 'Arial Black', sans-serif",
+  elegant: "'Palatino Linotype', 'Book Antiqua', Palatino, serif",
+  tech: "Bahnschrift, 'Lucida Console', monospace",
+};
+const FONT_LABELS = { default: "Par défaut", serif: "Classique (serif)", mono: "Machine (mono)", rounded: "Arrondie", script: "Manuscrite", display: "Affiche", elegant: "Élégante", tech: "Technique" };
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const gradientCss = (g) => `linear-gradient(${g.angle}deg, ${g.stops.map((s) => `${s.color} ${s.pos}%`).join(", ")})`;
+const bgCss = (bg) => (!bg ? "" : bg.kind === "solid" ? bg.stops[0].color : gradientCss(bg));
+function luminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+}
+const resolveUrl = (u) => (!u ? "" : /^(blob:|data:|https?:)/.test(u) ? u : state.base + u);
+
+// ----- Images cadrées : l'image d'origine est conservée, le cadrage (décalage, zoom, rotation) est appliqué à l'affichage.
+// Cela fonctionne aussi pour les GIF animés, sans les réencoder.
+function cropLayout(crop, boxAr) {
+  const ar = crop && crop.ar > 0 ? crop.ar : boxAr;
+  const wide = ar >= boxAr;
+  return {
+    w: wide ? (ar / boxAr) * 100 : 100, h: wide ? 100 : (boxAr / ar) * 100,
+    x: crop ? crop.x : 0, y: crop ? crop.y : 0, s: crop ? crop.s : 1, r: crop ? crop.r : 0,
+  };
+}
+function applyCropVars(img, crop, boxAr) {
+  const c = cropLayout(crop, boxAr);
+  img.style.width = c.w + "%";
+  img.style.height = c.h + "%";
+  img.style.setProperty("--x", String(c.x));
+  img.style.setProperty("--y", String(c.y));
+  img.style.setProperty("--s", String(c.s));
+  img.style.setProperty("--r", String(c.r));
+}
+function paintCropped(box, url, crop, boxAr) {
+  box.classList.add("crop-box");
+  const img = document.createElement("img");
+  img.className = "crop-img";
+  img.draggable = false;
+  img.alt = "";
+  img.src = url;
+  applyCropVars(img, crop, boxAr);
+  box.replaceChildren(img);
+}
+function updateCrop(box, crop, boxAr) {
+  const img = box.querySelector(".crop-img");
+  if (img) applyCropVars(img, crop, boxAr);
+}
+
+// ----- Cache des profils (chargés à la demande, par lots)
+const profilePending = new Set();
+let profileTimer = null;
+function ensureProfiles(ids) {
+  for (const id of ids) if (Number.isFinite(id) && !state.profiles.has(id)) profilePending.add(id);
+  if (profileTimer || !profilePending.size || !state.token) return;
+  profileTimer = setTimeout(async () => {
+    profileTimer = null;
+    const batch = [...profilePending].slice(0, 100);
+    batch.forEach((id) => profilePending.delete(id));
+    try {
+      const list = await api(`/profiles?ids=${batch.join(",")}`);
+      list.forEach((p) => state.profiles.set(p.id, p));
+      batch.forEach((id) => { if (!state.profiles.has(id)) state.profiles.set(id, null); }); // introuvable ou invisible
+      batch.forEach(hydrateProfile);
+    } catch {
+      // serveur injoignable ou trop ancien : pas de nouvelle tentative immédiate (évite de le harceler), on réessaiera dans 30 s
+      batch.forEach((id) => state.profiles.set(id, null));
+      setTimeout(() => batch.forEach((id) => { if (state.profiles.get(id) === null) state.profiles.delete(id); }), 30000);
+    }
+    if (profilePending.size) ensureProfiles([]);
+  }, 30);
+}
+
+/** Met à jour, partout où ils sont affichés, l'avatar et le pseudonyme d'un utilisateur. */
+function hydrateProfile(uid) {
+  document.querySelectorAll(`[data-avatar-uid="${uid}"]`).forEach((f) => fillAvatar(f, uid, f.dataset.fallback));
+  document.querySelectorAll(`[data-name-uid="${uid}"]`).forEach((n) => fillName(n));
+  if (state.me && uid === state.me.id) refreshOwnProfileUi();
+}
+
+function fillAvatar(face, uid, name) {
+  face.dataset.avatarUid = String(uid);
+  face.dataset.fallback = name || "?";
+  const p = state.profiles.get(uid);
+  if (p && p.avatar) { paintCropped(face, resolveUrl(p.avatar), p.avatar_crop, 1); return; }
+  face.classList.remove("crop-box");
+  face.replaceChildren();
+  face.textContent = (name || "?").slice(0, 1).toUpperCase();
+  if (p === undefined) ensureProfiles([uid]);
+}
+function avatarFace(uid, name, cls) {
+  const face = el("div", "flex items-center justify-center rounded-full bg-accent text-sm font-medium text-on " + cls);
+  fillAvatar(face, uid, name);
+  return face;
+}
+
+// ----- Pseudonyme d'affichage et son style
+function applyNameStyle(node, st, roleColor = "") {
+  const css = node.style;
+  css.color = roleColor || "";
+  css.fontFamily = "";
+  css.backgroundImage = "";
+  css.backgroundSize = "";
+  css.webkitBackgroundClip = "";
+  css.backgroundClip = "";
+  css.webkitTextFillColor = "";
+  css.filter = "";
+  node.classList.remove("name-anim");
+  if (!st) return;
+  if (FONT_STACKS[st.font]) css.fontFamily = FONT_STACKS[st.font];
+  const first = st.stops[0].color;
+  if (st.kind === "solid") {
+    css.color = first;
+  } else {
+    css.backgroundImage = gradientCss(st);
+    css.webkitBackgroundClip = "text";
+    css.backgroundClip = "text";
+    css.webkitTextFillColor = "transparent";
+    if (st.kind === "animated") { css.backgroundSize = "300% 100%"; node.classList.add("name-anim"); }
+  }
+  if (st.effect === "glow") css.filter = `drop-shadow(0 0 6px ${first})`;
+  else if (st.effect === "shadow") css.filter = "drop-shadow(1px 1px 1px rgba(0,0,0,.7))";
+}
+/** Pseudonyme d'affichage s'il existe, sinon pseudo (texte brut, pour les titres et notifications). */
+function displayName(uid, username) {
+  const p = state.profiles.get(uid);
+  return (p && p.display_name) || username;
+}
+function fillName(node) {
+  const uid = Number(node.dataset.nameUid);
+  const p = state.profiles.get(uid);
+  node.textContent = (p && p.display_name) || node.dataset.fallback;
+  applyNameStyle(node, p && p.name_style, node.dataset.roleColor || "");
+  if (p === undefined) ensureProfiles([uid]);
+}
+function nameSpan(uid, username, cls = "", roleColor = "") {
+  const s = el("span", cls);
+  s.dataset.nameUid = String(uid);
+  s.dataset.fallback = username;
+  if (roleColor) s.dataset.roleColor = roleColor;
+  fillName(s);
+  return s;
+}
+function refreshOwnProfileUi() {
+  if (!state.me) return;
+  fillAvatar($("me-avatar"), state.me.id, state.me.username);
+  const n = $("me-name");
+  n.dataset.nameUid = String(state.me.id);
+  n.dataset.fallback = state.me.username;
+  fillName(n);
+}
+
+// ----- Carte de profil (aperçu de l'éditeur ; prête pour l'affichage du profil)
+function renderProfileCard(p, user) {
+  const card = el("div", "profile-card");
+  card.style.background = bgCss(p.bg) || "rgb(var(--c-menu))";
+  const lum = p.bg ? p.bg.stops.reduce((n, s) => n + luminance(s.color), 0) / p.bg.stops.length : 0.1;
+  card.style.color = lum > 0.62 ? "#15161a" : "#f5f6fa";
+  const banner = el("div", "banner-box");
+  if (p.banner) paintCropped(banner, resolveUrl(p.banner), p.banner_crop, 2.5);
+  else banner.style.background = "rgba(0,0,0,.28)";
+  const face = el("div", "profile-card-avatar");
+  if (p.avatar) paintCropped(face, resolveUrl(p.avatar), p.avatar_crop, 1);
+  const body = el("div", "px-4 pb-4");
+  const name = el("div", "text-xl font-bold leading-tight");
+  const nameNode = el("span", "", p.display_name || user.username);
+  applyNameStyle(nameNode, p.name_style);
+  name.append(nameNode);
+  body.append(face, name, el("div", "text-sm opacity-70", `${user.username}#${user.discriminator}`));
+  card.append(banner, body);
+  return card;
+}
+
+// ----- Petits composants d'interface de l'éditeur
+function peSection(title, content) {
+  const s = el("section", "mb-6");
+  s.append(el("p", "mb-2 text-xs font-semibold uppercase text-muted", title), content);
+  return s;
+}
+function labeled(label, control) {
+  const l = el("div", "space-y-1");
+  l.append(el("p", "text-xs text-muted", label), control);
+  return l;
+}
+function selectEl(options, value, onChange) {
+  const wrap = el("div", "relative");
+  const sel = el("select", "field w-full appearance-none rounded px-3 py-2 pr-9 text-sm outline-none");
+  for (const [v, label] of options) { const o = el("option", "", label); o.value = v; sel.append(o); }
+  sel.value = value;
+  sel.onchange = () => onChange(sel.value);
+  wrap.append(sel, el("i", "ph ph-caret-down pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted"));
+  return wrap;
+}
+function rangeInput(min, max, step, value, onInput) {
+  const r = document.createElement("input");
+  r.type = "range"; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(value);
+  r.className = "w-full";
+  r.oninput = () => onInput(Number(r.value));
+  return r;
+}
+function colorInput(value, onInput) {
+  const c = document.createElement("input");
+  c.type = "color"; c.value = value; c.className = "color-swatch";
+  c.oninput = () => onInput(c.value);
+  return c;
+}
+function fileButton(label, accept, onFile) {
+  const l = el("label", "inline-flex cursor-pointer items-center gap-2 rounded bg-hov2 px-3 py-2 text-sm text-hi transition-colors hover:bg-hov");
+  l.append(el("i", "ph ph-upload-simple text-base"), el("span", "", label));
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = accept; input.className = "hidden";
+  input.onchange = () => { if (input.files && input.files[0]) onFile(input.files[0]); input.value = ""; };
+  l.append(input);
+  return l;
+}
+function textButton(icon, label, onClick, extra = "") {
+  const b = el("button", "inline-flex items-center gap-1.5 rounded bg-hov2 px-3 py-1.5 text-sm text-hi transition-colors hover:bg-hov disabled:opacity-40 " + extra);
+  b.type = "button";
+  b.append(el("i", `ph ${icon}`), el("span", "", label));
+  b.onclick = onClick;
+  return b;
+}
+
+// ----- Éditeur de dégradé : poignées glissables le long de l'axe du dégradé (comme l'éditeur de thème de profil de Discord)
+function axisOf(angle, w, h) {
+  const t = (angle * Math.PI) / 180;
+  const dx = Math.sin(t), dy = -Math.cos(t);
+  return { dx, dy, L: Math.abs(w * dx) + Math.abs(h * dy) || 1 };
+}
+function gradientEditor(g, { minStops = 2, maxStops = 4, height = "h-36", onChange }) {
+  const wrap = el("div", "space-y-3");
+  const box = el("div", `relative w-full max-w-xs rounded-lg ${height}`);
+  const handles = [];
+  const raf = (f) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(f) : setTimeout(f, 0));
+  const layout = () => {
+    const w = box.clientWidth || 320, h = box.clientHeight || 144;
+    const { dx, dy, L } = axisOf(g.angle, w, h);
+    g.stops.forEach((st, i) => {
+      const hd = handles[i];
+      if (!hd) return;
+      hd.style.left = w / 2 + (st.pos / 100 - 0.5) * L * dx + "px";
+      hd.style.top = h / 2 + (st.pos / 100 - 0.5) * L * dy + "px";
+      hd.style.background = st.color;
+    });
+  };
+  const paint = () => { box.style.background = gradientCss(g); layout(); };
+  const change = () => { paint(); onChange(); };
+  const add = textButton("ph-plus", "Ajouter une couleur", () => {
+    if (g.stops.length >= maxStops) return;
+    g.stops.push({ color: "#ffffff", pos: 50 });
+    g.stops.sort((p, q) => p.pos - q.pos);
+    build();
+    change();
+  });
+  const updateAdd = () => { add.disabled = g.stops.length >= maxStops; };
+
+  function build() {
+    box.replaceChildren();
+    handles.length = 0;
+    g.stops.forEach((st, i) => {
+      const hd = el("div", "grad-handle");
+      hd.title = "Glisser : déplacer · clic : changer la couleur" + (g.stops.length > minStops ? " · double-clic : supprimer" : "");
+      const input = colorInput(st.color, (v) => { st.color = v; change(); });
+      input.className = "grad-color";
+      hd.append(input);
+      let moved = false;
+      hd.addEventListener("click", (e) => { if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; } }, true); // après un glissement, pas de sélecteur de couleur
+      hd.addEventListener("dblclick", () => {
+        if (g.stops.length <= minStops) return;
+        g.stops.splice(i, 1);
+        build();
+        change();
+      });
+      hd.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const sx = e.clientX, sy = e.clientY;
+        moved = false;
+        const move = (ev) => {
+          if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+          moved = true;
+          const r = box.getBoundingClientRect();
+          const w = r.width || 320, h = r.height || 144;
+          const { dx, dy, L } = axisOf(g.angle, w, h);
+          const px = ev.clientX - r.left - w / 2, py = ev.clientY - r.top - h / 2;
+          st.pos = Math.round(clamp(((px * dx + py * dy) / L + 0.5) * 100, 0, 100));
+          change();
+        };
+        const up = () => {
+          document.removeEventListener("pointermove", move);
+          document.removeEventListener("pointerup", up);
+          document.removeEventListener("pointercancel", up);
+          if (moved) { g.stops.sort((p, q) => p.pos - q.pos); build(); change(); }
+        };
+        document.addEventListener("pointermove", move);
+        document.addEventListener("pointerup", up);
+        document.addEventListener("pointercancel", up);
+      });
+      box.append(hd);
+      handles.push(hd);
+    });
+    updateAdd();
+    paint();
+    raf(layout);
+  }
+
+  const angleText = el("p", "text-xs text-muted", `Angle : ${g.angle}°`);
+  const angle = rangeInput(0, 360, 1, g.angle, (v) => { g.angle = v; angleText.textContent = `Angle : ${v}°`; change(); });
+  build();
+  const angleRow = el("div", "space-y-1");
+  angleRow.append(angleText, angle);
+  wrap.append(box, add, angleRow);
+  return wrap;
+}
+
+// ----- Zone de cadrage : glisser pour déplacer, molette ou curseur pour zoomer, boutons et curseur pour tourner
+function cropperBlock({ boxAr, width, url, crop, onChange }) {
+  const wrap = el("div", "space-y-2");
+  const box = el("div", "crop-edit rounded-lg");
+  box.style.width = width + "px";
+  box.style.aspectRatio = String(boxAr);
+  paintCropped(box, url, crop, boxAr);
+  const upd = () => { updateCrop(box, crop, boxAr); onChange(); };
+  box.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const start = { sx: e.clientX, sy: e.clientY, x: crop.x, y: crop.y };
+    const move = (ev) => {
+      const r = box.getBoundingClientRect();
+      crop.x = start.x + (ev.clientX - start.sx) / (r.width || 1);
+      crop.y = start.y + (ev.clientY - start.sy) / (r.height || 1);
+      upd();
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
+  });
+  const zoom = rangeInput(0.2, 6, 0.01, crop.s, (v) => { crop.s = v; upd(); });
+  const rot = rangeInput(-180, 180, 1, crop.r, (v) => { crop.r = v; upd(); });
+  box.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    crop.s = clamp(crop.s * (e.deltaY < 0 ? 1.06 : 0.94), 0.2, 6);
+    zoom.value = String(crop.s);
+    upd();
+  }, { passive: false });
+  const turn = (deg) => { crop.r = ((crop.r + deg + 540) % 360) - 180; rot.value = String(crop.r); upd(); };
+  const reset = () => { Object.assign(crop, { x: 0, y: 0, s: 1, r: 0 }); zoom.value = "1"; rot.value = "0"; upd(); };
+  const buttons = el("div", "flex flex-wrap gap-2");
+  buttons.append(
+    textButton("ph-arrow-counter-clockwise", "-90°", () => turn(-90)),
+    textButton("ph-arrow-clockwise", "+90°", () => turn(90)),
+    textButton("ph-arrows-counter-clockwise", "Réinitialiser", reset),
+  );
+  wrap.append(box, el("p", "text-xs text-muted", "Glisse l'image pour la déplacer, molette ou curseur pour zoomer."), labeled("Zoom", zoom), labeled("Rotation", rot), buttons);
+  return wrap;
+}
+
+// ----- Envoi des images
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("image illisible"));
+    img.src = url;
+  });
+}
+/** Prépare une image avant l'envoi : les GIF sont envoyés tels quels (animation conservée), les autres images sont réduites si elles sont très grandes. */
+async function prepareUpload(file) {
+  const url = URL.createObjectURL(file);
+  const img = await loadImage(url);
+  const ar = img.naturalWidth / img.naturalHeight;
+  if (file.type === "image/gif") return { blob: file, ar, url };
+  const maxDim = 1600;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+  if (scale === 1 && file.size <= 1500000) return { blob: file, ar, url };
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((res) => canvas.toBlob(res, "image/webp", 0.9));
+  return { blob: blob || file, ar: canvas.width / canvas.height, url };
+}
+async function uploadBlob(path, blob) {
+  const res = await fetch(`${state.base}/api${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${state.token}`, "Content-Type": blob.type || "application/octet-stream" },
+    body: blob,
+  });
+  if (res.status === 401) { logout(); throw new Error("401"); }
+  if (!res.ok) throw new Error(String(res.status));
+  return res.json();
+}
+
+// ----- Éditeur de profil
+const pe = { d: null, busy: false, draw: {}, timer: null };
+const defNameStyle = (kind) => ({
+  font: "default", kind, angle: 90, effect: "none",
+  stops: kind === "solid" ? [{ color: "#ffffff", pos: 0 }] : [{ color: "#7aa2ff", pos: 0 }, { color: "#d36bff", pos: 100 }],
+});
+const defBg = (kind) => ({
+  kind, angle: 180,
+  stops: kind === "solid" ? [{ color: "#3a3f8f", pos: 0 }] : [{ color: "#4b3fb8", pos: 0 }, { color: "#b8453f", pos: 100 }],
+});
+function switchKind(obj, kind) {
+  obj.kind = kind;
+  if (kind === "solid") obj.stops = [obj.stops[0]];
+  else if (obj.stops.length < 2) obj.stops.push({ color: "#d36bff", pos: 100 });
+  return obj;
+}
+
+function fallbackProfile() {
+  return { id: state.userId, display_name: "", avatar: `/df_pfp/${DEFAULT_AVATARS[Math.abs(state.userId) % DEFAULT_AVATARS.length]}`, avatar_crop: null, banner: null, banner_crop: null, bg: null, name_style: null };
+}
+const peAvatarCustom = () => !!pe.d.avatar.file || (!pe.d.avatar.defaultName && !!pe.d.avatar.url && pe.d.avatar.url.startsWith("/uploads/"));
+const peAvatarSrc = () => (pe.d.avatar.file ? pe.d.avatar.file.url : pe.d.avatar.defaultName ? `/df_pfp/${pe.d.avatar.defaultName}` : pe.d.avatar.url);
+const peAvatarCrop = () => (peAvatarCustom() ? pe.d.avatar.crop : null);
+const peBannerSrc = () => (pe.d.banner.removed ? null : pe.d.banner.file ? pe.d.banner.file.url : pe.d.banner.url);
+const peBannerCrop = () => (peBannerSrc() ? pe.d.banner.crop : null);
+
+function setPeMsg(text, bad = false) {
+  const m = $("pe-msg");
+  m.textContent = text;
+  m.className = "mr-auto text-sm " + (bad ? "text-bad" : "text-muted");
+}
+function renderPreview() {
+  if (!pe.d || !state.me) return;
+  const d = pe.d;
+  const prof = { id: state.userId, display_name: d.display_name.trim(), avatar: peAvatarSrc(), avatar_crop: peAvatarCrop(), banner: peBannerSrc(), banner_crop: peBannerCrop(), bg: d.bg, name_style: d.name_style };
+  $("pe-preview").replaceChildren(renderProfileCard(prof, state.me));
+}
+function schedulePreview() {
+  if (pe.timer) return;
+  pe.timer = setTimeout(() => { pe.timer = null; renderPreview(); }, 40);
+}
+
+/** Si l'image enregistrée n'a pas de cadrage (envoi interrompu), on en crée un à partir de ses dimensions. */
+async function ensureCrop(slot, url) {
+  if (slot.crop || !url) return;
+  try {
+    const img = await loadImage(resolveUrl(url));
+    slot.crop = { x: 0, y: 0, s: 1, r: 0, ar: img.naturalWidth / img.naturalHeight };
+  } catch { slot.crop = { x: 0, y: 0, s: 1, r: 0, ar: 1 }; }
+}
+
+async function chooseImage(kind, file) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { setPeMsg("Format non pris en charge : PNG, JPEG, WebP ou GIF.", true); return; }
+  const limit = (kind === "avatar" ? 8 : 10) * 1024 * 1024;
+  if (file.size > 40 * 1024 * 1024) { setPeMsg("Image trop lourde.", true); return; }
+  let prep;
+  try { prep = await prepareUpload(file); } catch { setPeMsg("Impossible de lire cette image.", true); return; }
+  if (prep.blob.size > limit) { setPeMsg(`Image trop lourde (maximum ${limit / 1024 / 1024} Mo${file.type === "image/gif" ? ", les GIF ne sont pas réduits" : ""}).`, true); return; }
+  setPeMsg("");
+  const slot = kind === "avatar" ? pe.d.avatar : pe.d.banner;
+  slot.file = prep;
+  slot.crop = { x: 0, y: 0, s: 1, r: 0, ar: prep.ar };
+  if (kind === "avatar") slot.defaultName = null; else slot.removed = false;
+  pe.draw[kind]();
+  renderPreview();
+}
+
+function avatarSection() {
+  const box = el("div", "space-y-3");
+  const draw = async () => {
+    if (peAvatarCustom()) await ensureCrop(pe.d.avatar, peAvatarSrc());
+    box.replaceChildren();
+    const row = el("div", "flex flex-wrap items-center gap-2");
+    row.append(fileButton("Importer une image", "image/png,image/jpeg,image/webp,image/gif", (f) => chooseImage("avatar", f)));
+    row.append(el("span", "text-xs text-muted", "PNG, JPEG, WebP ou GIF animé"));
+    box.append(row);
+    const grid = el("div", "flex flex-wrap gap-2");
+    for (const n of DEFAULT_AVATARS) {
+      const on = !pe.d.avatar.file && (pe.d.avatar.defaultName === n || (!pe.d.avatar.defaultName && pe.d.avatar.url === `/df_pfp/${n}`));
+      const b = el("button", "avatar-choice" + (on ? " is-on" : ""));
+      b.type = "button";
+      b.title = n.replace(".png", "");
+      const img = document.createElement("img");
+      img.src = resolveUrl(`/df_pfp/${n}`);
+      img.alt = "";
+      b.append(img);
+      b.onclick = () => { pe.d.avatar.defaultName = n; pe.d.avatar.file = null; draw(); renderPreview(); };
+      grid.append(b);
+    }
+    box.append(el("p", "text-xs text-muted", "Ou choisis une image fournie par Arcane :"), grid);
+    if (peAvatarCustom() && pe.d.avatar.crop) {
+      box.append(cropperBlock({ boxAr: 1, width: 224, url: resolveUrl(peAvatarSrc()), crop: pe.d.avatar.crop, onChange: schedulePreview }));
+    }
+  };
+  pe.draw.avatar = draw;
+  draw();
+  return box;
+}
+
+function bannerSection() {
+  const box = el("div", "space-y-3");
+  const draw = async () => {
+    if (peBannerSrc()) await ensureCrop(pe.d.banner, peBannerSrc());
+    box.replaceChildren();
+    const row = el("div", "flex flex-wrap items-center gap-2");
+    row.append(fileButton("Importer une bannière", "image/png,image/jpeg,image/webp,image/gif", (f) => chooseImage("banner", f)));
+    if (peBannerSrc()) {
+      row.append(textButton("ph-trash", "Retirer la bannière", () => { pe.d.banner.file = null; pe.d.banner.removed = true; draw(); renderPreview(); }));
+    }
+    row.append(el("span", "text-xs text-muted", "PNG, JPEG, WebP ou GIF animé"));
+    box.append(row);
+    if (peBannerSrc() && pe.d.banner.crop) {
+      box.append(cropperBlock({ boxAr: 2.5, width: 320, url: resolveUrl(peBannerSrc()), crop: pe.d.banner.crop, onChange: schedulePreview }));
+    }
+  };
+  pe.draw.banner = draw;
+  draw();
+  return box;
+}
+
+function nameInputSection() {
+  const box = el("div", "space-y-1");
+  const input = el("input", "field w-full rounded-lg px-4 py-2.5 text-sm outline-none");
+  input.maxLength = 32;
+  input.placeholder = state.me ? state.me.username : "Pseudonyme d'affichage";
+  input.value = pe.d.display_name;
+  input.oninput = () => { pe.d.display_name = input.value; schedulePreview(); };
+  box.append(input, el("p", "text-xs text-muted", "Affiché à la place de ton pseudo. Il peut être identique à celui d'un autre membre ; ton identifiant reste unique."));
+  return box;
+}
+
+function nameStyleSection() {
+  const box = el("div", "space-y-3");
+  const draw = () => {
+    box.replaceChildren();
+    const st = pe.d.name_style;
+    const kinds = [["none", "Aucun style"], ["solid", "Couleur unie"], ["gradient", "Dégradé"], ["animated", "Dégradé animé"]];
+    box.append(labeled("Style", selectEl(kinds, st ? st.kind : "none", (v) => {
+      pe.d.name_style = v === "none" ? null : pe.d.name_style ? switchKind(pe.d.name_style, v) : defNameStyle(v);
+      draw();
+      renderPreview();
+    })));
+    if (!st) return;
+    box.append(
+      labeled("Police", selectEl(Object.keys(FONT_STACKS).map((k) => [k, FONT_LABELS[k]]), st.font, (v) => { st.font = v; schedulePreview(); })),
+      labeled("Effet", selectEl([["none", "Aucun"], ["glow", "Lueur"], ["shadow", "Ombre portée"]], st.effect, (v) => { st.effect = v; schedulePreview(); })),
+    );
+    if (st.kind === "solid") box.append(labeled("Couleur", colorInput(st.stops[0].color, (v) => { st.stops[0].color = v; schedulePreview(); })));
+    else box.append(labeled("Couleurs", gradientEditor(st, { minStops: 2, maxStops: 4, height: "h-20", onChange: schedulePreview })));
+  };
+  draw();
+  return box;
+}
+
+function bgSection() {
+  const box = el("div", "space-y-3");
+  const draw = () => {
+    box.replaceChildren();
+    const bg = pe.d.bg;
+    const kinds = [["none", "Par défaut"], ["solid", "Couleur unie"], ["gradient", "Dégradé"]];
+    box.append(labeled("Fond du profil", selectEl(kinds, bg ? bg.kind : "none", (v) => {
+      pe.d.bg = v === "none" ? null : pe.d.bg ? switchKind(pe.d.bg, v) : defBg(v);
+      draw();
+      renderPreview();
+    })));
+    if (!bg) return;
+    if (bg.kind === "solid") box.append(labeled("Couleur", colorInput(bg.stops[0].color, (v) => { bg.stops[0].color = v; schedulePreview(); })));
+    else box.append(labeled("Dégradé", gradientEditor(bg, { minStops: 2, maxStops: 4, height: "h-40", onChange: schedulePreview })));
+  };
+  draw();
+  return box;
+}
+
+function renderProfileEditor() {
+  $("pe-body").replaceChildren(
+    peSection("Pseudonyme d'affichage", nameInputSection()),
+    peSection("Style du pseudonyme", nameStyleSection()),
+    peSection("Photo de profil", avatarSection()),
+    peSection("Bannière du profil", bannerSection()),
+    peSection("Couleur de fond du profil", bgSection()),
+  );
+  renderPreview();
+}
+
+function openProfileEditor() {
+  if (!state.me) return;
+  const p = state.profiles.get(state.userId) || fallbackProfile();
+  pe.d = {
+    display_name: p.display_name || "",
+    name_style: p.name_style ? clone(p.name_style) : null,
+    bg: p.bg ? clone(p.bg) : null,
+    avatar: { url: p.avatar, crop: p.avatar_crop ? clone(p.avatar_crop) : null, file: null, defaultName: null },
+    banner: { url: p.banner, crop: p.banner_crop ? clone(p.banner_crop) : null, file: null, removed: false },
+  };
+  pe.busy = false;
+  $("pe-save").disabled = false;
+  setPeMsg("");
+  renderProfileEditor();
+  if ($("settings").open) $("settings").close();
+  $("profile-editor").showModal();
+}
+
+const PE_ERRORS = { 413: "Image trop lourde.", 415: "Format d'image non pris en charge.", 400: "Certaines valeurs sont invalides." };
+async function saveProfile() {
+  if (pe.busy || !pe.d) return;
+  const d = pe.d;
+  pe.busy = true;
+  $("pe-save").disabled = true;
+  setPeMsg("Enregistrement…");
+  try {
+    if (d.avatar.file) await uploadBlob("/me/avatar", d.avatar.file.blob);
+    else if (d.avatar.defaultName) await api("/me/avatar/default", "PUT", { name: d.avatar.defaultName });
+    if (d.banner.file) await uploadBlob("/me/banner", d.banner.file.blob);
+    else if (d.banner.removed && d.banner.url) await api("/me/banner", "DELETE");
+    const prof = await api("/me/profile", "PUT", {
+      display_name: d.display_name.trim(),
+      avatar_crop: peAvatarCrop(),
+      banner_crop: peBannerCrop(),
+      bg: d.bg,
+      name_style: d.name_style,
+    });
+    state.profiles.set(prof.id, prof);
+    hydrateProfile(prof.id);
+    $("profile-editor").close();
+  } catch (e) {
+    setPeMsg(PE_ERRORS[e.message] || "Impossible d'enregistrer le profil.", true);
+    pe.busy = false;
+    $("pe-save").disabled = false;
+  }
+}
+
+$("btn-edit-profile").addEventListener("click", openProfileEditor);
+$("pe-close").addEventListener("click", () => $("profile-editor").close());
+$("pe-cancel").addEventListener("click", () => $("profile-editor").close());
+$("pe-save").addEventListener("click", saveProfile);
+$("profile-editor").addEventListener("close", () => {
+  if (pe.d) [pe.d.avatar.file, pe.d.banner.file].forEach((f) => { if (f) URL.revokeObjectURL(f.url); });
+  pe.d = null;
+});
+
 // ---------- Membres, rôles et paramètres du serveur ----------
 const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };
 const can = (g, bit) => !!g && (g.permissions & bit) !== 0;
@@ -1226,14 +1874,14 @@ async function refreshGuild(gid) {
 
 /** Nom d'auteur d'un message, coloré selon son rôle dans le serveur. */
 function authorSpan(author, authorId, box) {
-  const s = el("span", "font-medium text-hi mr-2", author);
+  let roleColor = "";
   if (box.id === "messages") {
     const g = currentGuild();
     const m = g && guildMembers(g.id).find((x) => x.id === authorId);
-    const color = m && nameColor(g, m);
-    if (color) s.style.color = color;
+    roleColor = (m && nameColor(g, m)) || "";
   }
-  return s;
+  if (authorId == null) return el("span", "font-medium text-hi mr-2", author);
+  return nameSpan(authorId, author, "font-medium text-hi mr-2", roleColor);
 }
 
 // ----- Panneau des membres (à droite du salon) -----
@@ -1263,9 +1911,7 @@ function renderMembers() {
 
 function memberRow(g, m, dim) {
   const row = el("button", "flex w-full items-center gap-3 rounded px-2 py-1.5 text-left transition-colors hover:bg-hov2 " + (dim ? "opacity-50 hover:opacity-100" : ""));
-  const name = el("span", "min-w-0 flex-1 truncate font-medium", m.username);
-  const color = nameColor(g, m);
-  if (color) name.style.color = color;
+  const name = nameSpan(m.id, m.username, "min-w-0 flex-1 truncate font-medium", nameColor(g, m));
   row.append(avatar(m, "h-8 w-8", "border-side"), name);
   if (m.id === g.owner_id) {
     const crown = el("i", "ph-fill ph-crown-simple shrink-0 text-sm");

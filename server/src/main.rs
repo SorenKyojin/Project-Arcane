@@ -13,9 +13,10 @@ use argon2::{
 };
 use axum::{
     async_trait,
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        FromRequestParts, Path, Query, State,
+        DefaultBodyLimit, FromRequestParts, Path, Query, State,
     },
     http::{header, request::Parts, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -162,7 +163,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 8;
+const API_VERSION: i64 = 9;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -503,6 +504,13 @@ async fn register(
             found.ok_or(StatusCode::CONFLICT)?
         }
     };
+    // photo de profil par défaut, tirée au hasard parmi celles du dossier df_pfp
+    let default_av = format!("df:{}", DEFAULT_AVATARS[(OsRng.next_u32() as usize) % DEFAULT_AVATARS.len()]);
+    let _ = sqlx::query("INSERT OR IGNORE INTO profiles (user_id, avatar) VALUES (?, ?)")
+        .bind(id)
+        .bind(default_av)
+        .execute(&s.db)
+        .await;
     issue_token(&s, id, &name, &disc)
 }
 
@@ -1549,6 +1557,387 @@ async fn reorder_channels(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ---------- Profils : avatar, bannière, fond, pseudonyme d'affichage ----------
+
+/// Photos de profil par défaut (fichiers du dossier df_pfp, à la racine du projet).
+const DEFAULT_AVATARS: [&str; 5] = ["blobby1.png", "blobby2.png", "blobby3.png", "blobby4.png", "blobby5.png"];
+const NAME_FONTS: [&str; 8] = ["default", "serif", "mono", "rounded", "script", "display", "elegant", "tech"];
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Stop {
+    color: String, // « #rrggbb »
+    pos: f64,      // 0 à 100
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct BgStyle {
+    kind: String, // solid | gradient
+    angle: f64,
+    stops: Vec<Stop>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct NameStyle {
+    font: String,
+    kind: String, // solid | gradient | animated
+    angle: f64,
+    stops: Vec<Stop>,
+    effect: String, // none | glow | shadow
+}
+
+/// Cadrage d'une image : décalage (en fraction de la boîte), zoom, rotation (degrés) et rapport largeur/hauteur de l'image.
+#[derive(Serialize, Deserialize, Clone)]
+struct Crop {
+    x: f64,
+    y: f64,
+    s: f64,
+    r: f64,
+    ar: f64,
+}
+
+#[derive(Deserialize)]
+struct ProfileBody {
+    display_name: String,
+    avatar_crop: Option<Crop>,
+    banner_crop: Option<Crop>,
+    bg: Option<BgStyle>,
+    name_style: Option<NameStyle>,
+}
+
+#[derive(Deserialize)]
+struct DefaultAvatarBody {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct IdsQuery {
+    ids: String,
+}
+
+#[derive(Serialize)]
+struct ProfileDto {
+    id: i64,
+    display_name: String,
+    avatar: String, // chemin relatif au serveur
+    avatar_crop: Option<Crop>,
+    banner: Option<String>,
+    banner_crop: Option<Crop>,
+    bg: Option<BgStyle>,
+    name_style: Option<NameStyle>,
+}
+
+fn valid_hex(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())
+}
+
+fn in_range(v: f64, lo: f64, hi: f64) -> bool {
+    v.is_finite() && v >= lo && v <= hi
+}
+
+fn valid_stops(stops: &[Stop]) -> bool {
+    (1..=4).contains(&stops.len()) && stops.iter().all(|s| valid_hex(&s.color) && in_range(s.pos, 0.0, 100.0))
+}
+
+fn valid_crop(c: &Crop) -> bool {
+    in_range(c.x, -5.0, 5.0)
+        && in_range(c.y, -5.0, 5.0)
+        && in_range(c.s, 0.1, 10.0)
+        && in_range(c.r, -360.0, 360.0)
+        && in_range(c.ar, 0.05, 20.0)
+}
+
+fn valid_bg(b: &BgStyle) -> bool {
+    ["solid", "gradient"].contains(&b.kind.as_str()) && in_range(b.angle, 0.0, 360.0) && valid_stops(&b.stops)
+}
+
+fn valid_name_style(n: &NameStyle) -> bool {
+    NAME_FONTS.contains(&n.font.as_str())
+        && ["solid", "gradient", "animated"].contains(&n.kind.as_str())
+        && ["none", "glow", "shadow"].contains(&n.effect.as_str())
+        && in_range(n.angle, 0.0, 360.0)
+        && valid_stops(&n.stops)
+}
+
+fn default_avatar_for(uid: i64) -> String {
+    format!("df:{}", DEFAULT_AVATARS[uid.rem_euclid(DEFAULT_AVATARS.len() as i64) as usize])
+}
+
+fn avatar_url(v: &str) -> String {
+    if let Some(n) = v.strip_prefix("df:") {
+        format!("/df_pfp/{n}")
+    } else if let Some(n) = v.strip_prefix("up:") {
+        format!("/uploads/{n}")
+    } else {
+        String::new()
+    }
+}
+
+/// Reconnaît le vrai type d'une image d'après ses premiers octets (on ne se fie pas à l'en-tête envoyé).
+fn sniff_image(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+fn remove_upload_file(name: &str) {
+    // on ne supprime que des noms sûrs, dans le dossier uploads
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        let _ = std::fs::remove_file(format!("uploads/{name}"));
+    }
+}
+
+async fn ensure_profile_row(db: &SqlitePool, uid: i64) -> Result<(), StatusCode> {
+    sqlx::query("INSERT OR IGNORE INTO profiles (user_id, avatar) VALUES (?, ?)")
+        .bind(uid)
+        .bind(default_avatar_for(uid))
+        .execute(db)
+        .await
+        .map_err(ise)?;
+    Ok(())
+}
+
+async fn load_profile(db: &SqlitePool, uid: i64) -> Option<ProfileDto> {
+    sqlx::query("SELECT 1 FROM users WHERE id = ?")
+        .bind(uid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()?;
+    let row = sqlx::query(
+        "SELECT display_name, avatar, avatar_crop, banner, banner_crop, bg, name_style FROM profiles WHERE user_id = ?",
+    )
+    .bind(uid)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let Some(r) = row else {
+        // compte sans profil enregistré : avatar par défaut déterminé par l'identifiant
+        return Some(ProfileDto {
+            id: uid,
+            display_name: String::new(),
+            avatar: avatar_url(&default_avatar_for(uid)),
+            avatar_crop: None,
+            banner: None,
+            banner_crop: None,
+            bg: None,
+            name_style: None,
+        });
+    };
+    let stored: String = r.get("avatar");
+    let avatar = if stored.is_empty() { default_avatar_for(uid) } else { stored };
+    Some(ProfileDto {
+        id: uid,
+        display_name: r.get("display_name"),
+        avatar: avatar_url(&avatar),
+        avatar_crop: r.get::<Option<String>, _>("avatar_crop").and_then(|t| serde_json::from_str(&t).ok()),
+        banner: r.get::<Option<String>, _>("banner").map(|n| format!("/uploads/{n}")),
+        banner_crop: r.get::<Option<String>, _>("banner_crop").and_then(|t| serde_json::from_str(&t).ok()),
+        bg: r.get::<Option<String>, _>("bg").and_then(|t| serde_json::from_str(&t).ok()),
+        name_style: r.get::<Option<String>, _>("name_style").and_then(|t| serde_json::from_str(&t).ok()),
+    })
+}
+
+/// Un profil est visible par son propriétaire, ses amis, les demandes d'ami en cours, ses correspondants et les membres des serveurs communs.
+async fn can_see_profile(db: &SqlitePool, me: i64, other: i64) -> bool {
+    if me == other {
+        return true;
+    }
+    let (a, b) = pair(me, other);
+    let related = sqlx::query("SELECT 1 FROM friendships WHERE user_a = ? AND user_b = ? AND status != 'blocked'")
+        .bind(a)
+        .bind(b)
+        .fetch_optional(db)
+        .await
+        .map(|r| r.is_some())
+        .unwrap_or(false);
+    if related || share_guild(db, me, other).await {
+        return true;
+    }
+    sqlx::query("SELECT 1 FROM dm_channels WHERE user_a = ? AND user_b = ?")
+        .bind(a)
+        .bind(b)
+        .fetch_optional(db)
+        .await
+        .map(|r| r.is_some())
+        .unwrap_or(false)
+}
+
+async fn notify_profile(s: &AppState, uid: i64) {
+    let mut ids = presence_audience(&s.db, uid).await;
+    ids.push(uid);
+    publish_users(&s.tx, ids, serde_json::json!({ "type": "profile_updated", "user_id": uid }));
+}
+
+async fn get_profiles(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Query(q): Query<IdsQuery>,
+) -> Result<Json<Vec<ProfileDto>>, StatusCode> {
+    let mut out = Vec::new();
+    for part in q.ids.split(',').take(100) {
+        let Ok(id) = part.trim().parse::<i64>() else { continue };
+        if !can_see_profile(&s.db, user.id, id).await {
+            continue;
+        }
+        if let Some(p) = load_profile(&s.db, id).await {
+            out.push(p);
+        }
+    }
+    Ok(Json(out))
+}
+
+async fn update_profile(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Json(b): Json<ProfileBody>,
+) -> Result<Json<ProfileDto>, StatusCode> {
+    let name = b.display_name.trim().to_string();
+    if name.chars().count() > 32 || name.chars().any(|c| c.is_control()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if b.avatar_crop.as_ref().map_or(false, |c| !valid_crop(c))
+        || b.banner_crop.as_ref().map_or(false, |c| !valid_crop(c))
+        || b.bg.as_ref().map_or(false, |x| !valid_bg(x))
+        || b.name_style.as_ref().map_or(false, |x| !valid_name_style(x))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ensure_profile_row(&s.db, user.id).await?;
+    let to_json = |v: Option<String>| v;
+    let avatar_crop = to_json(b.avatar_crop.as_ref().and_then(|c| serde_json::to_string(c).ok()));
+    let banner_crop = to_json(b.banner_crop.as_ref().and_then(|c| serde_json::to_string(c).ok()));
+    let bg = to_json(b.bg.as_ref().and_then(|c| serde_json::to_string(c).ok()));
+    let name_style = to_json(b.name_style.as_ref().and_then(|c| serde_json::to_string(c).ok()));
+    sqlx::query(
+        "UPDATE profiles SET display_name = ?, avatar_crop = ?, banner_crop = ?, bg = ?, name_style = ? WHERE user_id = ?",
+    )
+    .bind(&name)
+    .bind(avatar_crop)
+    .bind(banner_crop)
+    .bind(bg)
+    .bind(name_style)
+    .bind(user.id)
+    .execute(&s.db)
+    .await
+    .map_err(ise)?;
+    notify_profile(&s, user.id).await;
+    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+/// Enregistre une image envoyée par l'utilisateur dans le dossier uploads et renvoie le nom du fichier.
+async fn store_image(uid: i64, kind: &str, bytes: &[u8], max: usize) -> Result<String, StatusCode> {
+    if bytes.is_empty() || bytes.len() > max {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let ext = sniff_image(bytes).ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
+    let mut rnd = [0u8; 8];
+    OsRng.fill_bytes(&mut rnd);
+    let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+    let name = format!("{kind}-{uid}-{hex}.{ext}");
+    tokio::fs::write(format!("uploads/{name}"), bytes).await.map_err(ise)?;
+    Ok(name)
+}
+
+async fn current_column(db: &SqlitePool, uid: i64, column: &str) -> Option<String> {
+    let sql = format!("SELECT {column} AS v FROM profiles WHERE user_id = ?");
+    sqlx::query(&sql)
+        .bind(uid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<Option<String>, _>("v"))
+}
+
+async fn upload_avatar(
+    user: AuthUser,
+    State(s): State<AppState>,
+    body: Bytes,
+) -> Result<Json<ProfileDto>, StatusCode> {
+    let file = store_image(user.id, "avatar", &body, 8 * 1024 * 1024).await?;
+    ensure_profile_row(&s.db, user.id).await?;
+    let old = current_column(&s.db, user.id, "avatar").await;
+    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL WHERE user_id = ?")
+        .bind(format!("up:{file}"))
+        .bind(user.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old.as_deref().and_then(|o| o.strip_prefix("up:")) {
+        remove_upload_file(n);
+    }
+    notify_profile(&s, user.id).await;
+    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn set_default_avatar(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Json(b): Json<DefaultAvatarBody>,
+) -> Result<Json<ProfileDto>, StatusCode> {
+    if !DEFAULT_AVATARS.contains(&b.name.as_str()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ensure_profile_row(&s.db, user.id).await?;
+    let old = current_column(&s.db, user.id, "avatar").await;
+    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL WHERE user_id = ?")
+        .bind(format!("df:{}", b.name))
+        .bind(user.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old.as_deref().and_then(|o| o.strip_prefix("up:")) {
+        remove_upload_file(n);
+    }
+    notify_profile(&s, user.id).await;
+    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn upload_banner(
+    user: AuthUser,
+    State(s): State<AppState>,
+    body: Bytes,
+) -> Result<Json<ProfileDto>, StatusCode> {
+    let file = store_image(user.id, "banner", &body, 10 * 1024 * 1024).await?;
+    ensure_profile_row(&s.db, user.id).await?;
+    let old = current_column(&s.db, user.id, "banner").await;
+    sqlx::query("UPDATE profiles SET banner = ?, banner_crop = NULL WHERE user_id = ?")
+        .bind(&file)
+        .bind(user.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old {
+        remove_upload_file(&n);
+    }
+    notify_profile(&s, user.id).await;
+    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn delete_banner(user: AuthUser, State(s): State<AppState>) -> Result<Json<ProfileDto>, StatusCode> {
+    ensure_profile_row(&s.db, user.id).await?;
+    let old = current_column(&s.db, user.id, "banner").await;
+    sqlx::query("UPDATE profiles SET banner = NULL, banner_crop = NULL WHERE user_id = ?")
+        .bind(user.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old {
+        remove_upload_file(&n);
+    }
+    notify_profile(&s, user.id).await;
+    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
 // ---------- Mentions ----------
 
 /// Cherche `needle` (déjà en minuscules) dans `hay` en exigeant des limites de mot :
@@ -1953,6 +2342,15 @@ async fn main() {
             user_id INTEGER NOT NULL,
             PRIMARY KEY (message_id, user_id))",
         "CREATE INDEX IF NOT EXISTS idx_mentions_user ON message_mentions (user_id, message_id)",
+        "CREATE TABLE IF NOT EXISTS profiles (
+            user_id INTEGER PRIMARY KEY,
+            display_name TEXT NOT NULL DEFAULT '',
+            avatar TEXT NOT NULL DEFAULT '',
+            avatar_crop TEXT,
+            banner TEXT,
+            banner_crop TEXT,
+            bg TEXT,
+            name_style TEXT)",
         "CREATE TABLE IF NOT EXISTS dm_reads (
             dm_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -1961,6 +2359,9 @@ async fn main() {
     ] {
         sqlx::query(q).execute(&db).await.unwrap();
     }
+
+    // images envoyées par les utilisateurs (avatars, bannières)
+    std::fs::create_dir_all("uploads").expect("impossible de créer le dossier uploads");
 
     let secret = std::env::var("JWT_SECRET").unwrap_or_else(|_| {
         eprintln!("JWT_SECRET absent : secret de dev utilisé, à changer en production");
@@ -1991,6 +2392,11 @@ async fn main() {
         )
         .route("/api/mentions", get(list_mentions))
         .route("/api/version", get(version))
+        .route("/api/profiles", get(get_profiles))
+        .route("/api/me/profile", put(update_profile))
+        .route("/api/me/avatar", post(upload_avatar))
+        .route("/api/me/avatar/default", put(set_default_avatar))
+        .route("/api/me/banner", post(upload_banner).delete(delete_banner))
         .route("/api/channels/:id", patch(rename_channel).delete(delete_channel))
         .route("/api/guilds/:id/channels", post(create_channel))
         .route("/api/guilds/:id/channels/order", put(reorder_channels))
@@ -2006,9 +2412,12 @@ async fn main() {
         .route("/api/dms/:id/messages", get(dm_messages))
         .route("/api/dms/:id/read", post(dm_read))
         .route("/ws", get(ws_handler))
+        .nest_service("/uploads", ServeDir::new("uploads"))
+        .nest_service("/df_pfp", ServeDir::new("../df_pfp"))
         .fallback_service(ServeDir::new("../client"))
         // le navigateur revérifie les fichiers à chaque chargement (plus d'ancien app.js servi depuis le cache)
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
+        .layer(DefaultBodyLimit::max(12 * 1024 * 1024)) // images jusqu'à 10 Mo
         .layer(CorsLayer::permissive()) // nécessaire pour la coque Tauri ; à restreindre plus tard
         .with_state(state);
 
