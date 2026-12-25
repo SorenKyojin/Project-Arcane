@@ -52,6 +52,8 @@ struct AppState {
     secret: Arc<String>,
     /// Nombre de connexions WebSocket ouvertes par utilisateur (présence en ligne).
     online: Arc<Mutex<HashMap<i64, usize>>>,
+    /// Statut choisi (online | idle | dnd | busy | offline) des utilisateurs connectés.
+    statuses: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,7 +165,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 9;
+const API_VERSION: i64 = 10;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -174,7 +176,8 @@ struct UserDto {
     id: i64,
     username: String,
     discriminator: String,
-    online: bool,
+    online: bool,   // vrai pour tout statut sauf « offline » (déconnecté ou invisible)
+    status: String, // statut visible par les autres
 }
 
 #[derive(Serialize)]
@@ -276,6 +279,29 @@ fn is_online(s: &AppState, id: i64) -> bool {
     s.online.lock().unwrap().get(&id).copied().unwrap_or(0) > 0
 }
 
+/// Statut visible par les autres : « offline » si l'utilisateur est déconnecté ou s'est mis hors ligne.
+fn status_of(s: &AppState, id: i64) -> String {
+    if !is_online(s, id) {
+        return "offline".to_string();
+    }
+    s.statuses.lock().unwrap().get(&id).cloned().unwrap_or_else(|| "online".to_string())
+}
+
+const STATUSES: [&str; 5] = ["online", "idle", "dnd", "busy", "offline"];
+
+/// Statut choisi par l'utilisateur (enregistré, conservé d'une session à l'autre).
+async fn chosen_status(db: &SqlitePool, uid: i64) -> String {
+    sqlx::query("SELECT status FROM profiles WHERE user_id = ?")
+        .bind(uid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get::<String, _>("status"))
+        .filter(|st| STATUSES.contains(&st.as_str()))
+        .unwrap_or_else(|| "online".to_string())
+}
+
 async fn is_member(db: &SqlitePool, guild_id: i64, user_id: i64) -> bool {
     sqlx::query("SELECT 1 FROM members WHERE guild_id = ? AND user_id = ?")
         .bind(guild_id)
@@ -328,11 +354,13 @@ async fn user_dto(s: &AppState, id: i64) -> Result<UserDto, StatusCode> {
         .await
         .map_err(ise)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let status = status_of(s, id);
     Ok(UserDto {
         id,
         username: r.get("username"),
         discriminator: r.get("discriminator"),
-        online: is_online(s, id),
+        online: status != "offline",
+        status,
     })
 }
 
@@ -407,15 +435,15 @@ async fn presence_audience(db: &SqlitePool, uid: i64) -> Vec<i64> {
     rows.iter().map(|r| r.get::<i64, _>("fid")).collect()
 }
 
-async fn broadcast_presence(s: &AppState, uid: i64, online: bool) {
-    let ids = presence_audience(&s.db, uid).await;
-    if !ids.is_empty() {
-        publish_users(
-            &s.tx,
-            ids,
-            serde_json::json!({ "type": "presence", "user_id": uid, "online": online }),
-        );
-    }
+async fn broadcast_presence(s: &AppState, uid: i64) {
+    let mut ids = presence_audience(&s.db, uid).await;
+    ids.push(uid); // les autres appareils de l'utilisateur voient aussi le changement
+    let status = status_of(s, uid);
+    publish_users(
+        &s.tx,
+        ids,
+        serde_json::json!({ "type": "presence", "user_id": uid, "online": status != "offline", "status": status }),
+    );
 }
 
 // ---------- Extracteur d'authentification (en-tête Authorization: Bearer ...) ----------
@@ -560,10 +588,13 @@ async fn login(
 }
 
 async fn me(user: AuthUser, State(s): State<AppState>) -> Result<Json<UserDto>, StatusCode> {
-    user_dto(&s, user.id)
+    let mut dto = user_dto(&s, user.id)
         .await
-        .map(Json)
-        .map_err(|e| if e == StatusCode::NOT_FOUND { StatusCode::UNAUTHORIZED } else { e })
+        .map_err(|e| if e == StatusCode::NOT_FOUND { StatusCode::UNAUTHORIZED } else { e })?;
+    let chosen = chosen_status(&s.db, user.id).await;
+    dto.online = chosen != "offline";
+    dto.status = chosen;
+    Ok(Json(dto))
 }
 
 // ---------- Serveurs (guildes), salons, invitations ----------
@@ -767,10 +798,12 @@ async fn list_friends(
             username: r.get("username"),
             discriminator: r.get("disc"),
             online: false,
+            status: "offline".to_string(),
         };
         match status.as_str() {
             "accepted" => {
-                u.online = is_online(&s, uid);
+                u.status = status_of(&s, uid);
+                u.online = u.status != "offline";
                 friends.push(u);
             }
             "pending" if requester == user.id => outgoing.push(u),
@@ -958,7 +991,8 @@ async fn list_dm_rows(s: &AppState, me: i64, only: Option<i64>) -> Result<Vec<Dm
                     id: uid,
                     username: r.get("username"),
                     discriminator: r.get("disc"),
-                    online: is_online(s, uid),
+                    online: status_of(s, uid) != "offline",
+                    status: status_of(s, uid),
                 },
                 unread: r.get("unread"),
                 last_ts: r.get("last_ts"),
@@ -1243,7 +1277,8 @@ async fn list_members(
                 "id": uid,
                 "username": r.get::<String, _>("username"),
                 "discriminator": r.get::<String, _>("disc"),
-                "online": is_online(&s, uid),
+                "online": status_of(&s, uid) != "offline",
+                "status": status_of(&s, uid),
                 "role_ids": by_user.get(&uid).cloned().unwrap_or_default(),
             })
         })
@@ -1605,6 +1640,11 @@ struct ProfileBody {
 }
 
 #[derive(Deserialize)]
+struct StatusBody {
+    status: String,
+}
+
+#[derive(Deserialize)]
 struct DefaultAvatarBody {
     name: String,
 }
@@ -1617,6 +1657,9 @@ struct IdsQuery {
 #[derive(Serialize)]
 struct ProfileDto {
     id: i64,
+    username: String,
+    discriminator: String,
+    status: String,
     display_name: String,
     avatar: String, // chemin relatif au serveur
     avatar_crop: Option<Crop>,
@@ -1704,13 +1747,17 @@ async fn ensure_profile_row(db: &SqlitePool, uid: i64) -> Result<(), StatusCode>
     Ok(())
 }
 
-async fn load_profile(db: &SqlitePool, uid: i64) -> Option<ProfileDto> {
-    sqlx::query("SELECT 1 FROM users WHERE id = ?")
+async fn load_profile(s: &AppState, uid: i64) -> Option<ProfileDto> {
+    let db = &s.db;
+    let urow = sqlx::query("SELECT username, discriminator FROM users WHERE id = ?")
         .bind(uid)
         .fetch_optional(db)
         .await
         .ok()
         .flatten()?;
+    let username: String = urow.get("username");
+    let discriminator: String = urow.get("discriminator");
+    let status = status_of(s, uid);
     let row = sqlx::query(
         "SELECT display_name, avatar, avatar_crop, banner, banner_crop, bg, name_style FROM profiles WHERE user_id = ?",
     )
@@ -1723,6 +1770,9 @@ async fn load_profile(db: &SqlitePool, uid: i64) -> Option<ProfileDto> {
         // compte sans profil enregistré : avatar par défaut déterminé par l'identifiant
         return Some(ProfileDto {
             id: uid,
+            username,
+            discriminator,
+            status,
             display_name: String::new(),
             avatar: avatar_url(&default_avatar_for(uid)),
             avatar_crop: None,
@@ -1736,6 +1786,9 @@ async fn load_profile(db: &SqlitePool, uid: i64) -> Option<ProfileDto> {
     let avatar = if stored.is_empty() { default_avatar_for(uid) } else { stored };
     Some(ProfileDto {
         id: uid,
+        username,
+        discriminator,
+        status,
         display_name: r.get("display_name"),
         avatar: avatar_url(&avatar),
         avatar_crop: r.get::<Option<String>, _>("avatar_crop").and_then(|t| serde_json::from_str(&t).ok()),
@@ -1777,6 +1830,27 @@ async fn notify_profile(s: &AppState, uid: i64) {
     publish_users(&s.tx, ids, serde_json::json!({ "type": "profile_updated", "user_id": uid }));
 }
 
+/// Change le statut (En ligne, Inactif, Indisponible, Occupé, Hors ligne). Il est conservé d'une session à l'autre.
+async fn set_status(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Json(b): Json<StatusBody>,
+) -> Result<StatusCode, StatusCode> {
+    if !STATUSES.contains(&b.status.as_str()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    ensure_profile_row(&s.db, user.id).await?;
+    sqlx::query("UPDATE profiles SET status = ? WHERE user_id = ?")
+        .bind(&b.status)
+        .bind(user.id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    s.statuses.lock().unwrap().insert(user.id, b.status.clone());
+    broadcast_presence(&s, user.id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn get_profiles(
     user: AuthUser,
     State(s): State<AppState>,
@@ -1788,7 +1862,7 @@ async fn get_profiles(
         if !can_see_profile(&s.db, user.id, id).await {
             continue;
         }
-        if let Some(p) = load_profile(&s.db, id).await {
+        if let Some(p) = load_profile(&s, id).await {
             out.push(p);
         }
     }
@@ -1830,7 +1904,7 @@ async fn update_profile(
     .await
     .map_err(ise)?;
     notify_profile(&s, user.id).await;
-    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 /// Enregistre une image envoyée par l'utilisateur dans le dossier uploads et renvoie le nom du fichier.
@@ -1876,7 +1950,7 @@ async fn upload_avatar(
         remove_upload_file(n);
     }
     notify_profile(&s, user.id).await;
-    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn set_default_avatar(
@@ -1899,7 +1973,7 @@ async fn set_default_avatar(
         remove_upload_file(n);
     }
     notify_profile(&s, user.id).await;
-    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn upload_banner(
@@ -1920,7 +1994,7 @@ async fn upload_banner(
         remove_upload_file(&n);
     }
     notify_profile(&s, user.id).await;
-    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn delete_banner(user: AuthUser, State(s): State<AppState>) -> Result<Json<ProfileDto>, StatusCode> {
@@ -1935,7 +2009,7 @@ async fn delete_banner(user: AuthUser, State(s): State<AppState>) -> Result<Json
         remove_upload_file(&n);
     }
     notify_profile(&s, user.id).await;
-    load_profile(&s.db, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 // ---------- Mentions ----------
@@ -2040,7 +2114,9 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
     let (mut sender, mut receiver) = socket.split();
     let uid = claims.sub;
 
-    // Présence : en ligne dès la première connexion ouverte
+    // Statut choisi (conservé d'une session à l'autre), puis présence : en ligne dès la première connexion ouverte
+    let chosen = chosen_status(&s.db, uid).await;
+    s.statuses.lock().unwrap().insert(uid, chosen);
     let first = {
         let mut m = s.online.lock().unwrap();
         let c = m.entry(uid).or_insert(0);
@@ -2048,7 +2124,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
         *c == 1
     };
     if first {
-        broadcast_presence(&s, uid, true).await;
+        broadcast_presence(&s, uid).await;
     }
 
     // Diffusion : chaque événement n'est transmis qu'à son public (membres d'un serveur ou utilisateurs précis)
@@ -2184,7 +2260,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
         }
     };
     if last {
-        broadcast_presence(&s, uid, false).await;
+        broadcast_presence(&s, uid).await;
     }
 }
 
@@ -2270,6 +2346,24 @@ async fn main() {
             .unwrap();
     }
 
+    // Migration 4 : statut choisi par l'utilisateur
+    let profiles_exists = sqlx::query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    let has_status = sqlx::query("SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'status'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    if profiles_exists && !has_status {
+        sqlx::query("ALTER TABLE profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'online'")
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+
     for q in [
         "CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2350,7 +2444,8 @@ async fn main() {
             banner TEXT,
             banner_crop TEXT,
             bg TEXT,
-            name_style TEXT)",
+            name_style TEXT,
+            status TEXT NOT NULL DEFAULT 'online')",
         "CREATE TABLE IF NOT EXISTS dm_reads (
             dm_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -2374,6 +2469,7 @@ async fn main() {
         tx,
         secret: Arc::new(secret),
         online: Arc::new(Mutex::new(HashMap::new())),
+        statuses: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -2394,6 +2490,7 @@ async fn main() {
         .route("/api/version", get(version))
         .route("/api/profiles", get(get_profiles))
         .route("/api/me/profile", put(update_profile))
+        .route("/api/me/status", put(set_status))
         .route("/api/me/avatar", post(upload_avatar))
         .route("/api/me/avatar/default", put(set_default_avatar))
         .route("/api/me/banner", post(upload_banner).delete(delete_banner))

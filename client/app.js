@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 10; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 10;
+window.ARCANE_JS = 11; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 11;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -38,7 +38,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 9;
+const CLIENT_API_VERSION = 10;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -386,6 +386,8 @@ async function start(base, token, opts = {}) {
   $("auth").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("me-sub").textContent = "#" + state.me.discriminator;
+  $("btn-user-card").dataset.openProfile = String(state.me.id);
+  refreshOwnStatusUi();
   refreshOwnProfileUi();
   $("me-tag").textContent = tag;
   $("my-tag-inline").textContent = tag;
@@ -460,7 +462,7 @@ function onEvent(ev) {
       state.profiles.delete(ev.user_id);
       ensureProfiles([ev.user_id]);
       break;
-    case "presence": setPresence(ev.user_id, ev.online); break;
+    case "presence": setPresence(ev.user_id, ev.online, ev.status); break;
     case "friends_changed": loadFriends(); break;
     case "dm_message": onDmMessage(ev); break;
   }
@@ -532,10 +534,9 @@ function updateBadge() {
 /** Avatar rond avec pastille de présence. */
 function avatar(u, size, border) {
   const wrap = el("div", "relative shrink-0 " + size);
-  wrap.append(
-    avatarFace(u.id, u.username, "h-full w-full"),
-    el("span", `absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${border} ` + (u.online ? "bg-ok" : "bg-muted")),
-  );
+  const dot = el("span", `status-dot absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 ${border}`);
+  dot.dataset.status = statusOf(u);
+  wrap.append(avatarFace(u.id, u.username, "h-full w-full"), dot);
   return wrap;
 }
 
@@ -576,6 +577,8 @@ function renderHomePane() {
   $("dm-view").classList.toggle("hidden", !dm);
   if (dm) {
     $("dm-avatar").replaceChildren(avatar(dm.user, "h-7 w-7", "border-chat"));
+    $("dm-title").dataset.openProfile = String(dm.user.id);
+    $("dm-title").dataset.profileSide = "below";
     $("dm-title").dataset.nameUid = String(dm.user.id);
     $("dm-title").dataset.fallback = dm.user.username;
     fillName($("dm-title"));
@@ -650,12 +653,12 @@ function renderFriendsList() {
   switch (state.tab) {
     case "online": {
       const users = sortedFriends.filter((u) => u.online);
-      sections = [["En ligne", users, (u) => userRow(u, "En ligne", friendActions(u))]];
+      sections = [["En ligne", users, (u) => userRow(u, statusLabel(u), friendActions(u))]];
       empty = ["Personne n'est en ligne pour l'instant.", "Tes amis connectés apparaîtront ici."];
       break;
     }
     case "all":
-      sections = [["Tous les amis", sortedFriends, (u) => userRow(u, u.online ? "En ligne" : "Hors ligne", friendActions(u))]];
+      sections = [["Tous les amis", sortedFriends, (u) => userRow(u, statusLabel(u), friendActions(u))]];
       empty = ["Tu n'as pas encore d'amis.", "Ajoute-en grâce à leur identifiant, dans l'onglet « Ajouter un ami »."];
       break;
     case "pending":
@@ -737,13 +740,18 @@ async function loadFriends() {
 //   renderHomeAll();
 // }
 
-function setPresence(uid, online) {
-  const upd = (u) => { if (u.id === uid) u.online = online; };
+function setPresence(uid, online, status) {
+  const st = status || (online ? "online" : "offline");
+  const upd = (u) => { if (u.id === uid) { u.online = st !== "offline"; u.status = st; } };
   Object.values(state.friends).forEach((list) => list.forEach(upd));
   state.dms.forEach((d) => upd(d.user));
   state.members.forEach((list) => list.forEach(upd));
+  const prof = state.profiles.get(uid);
+  if (prof) prof.status = st;
+  if (state.me && uid === state.me.id) { state.me.status = st; state.me.online = st !== "offline"; refreshOwnStatusUi(); }
   renderMembers();
   renderHomeAll();
+  if (profilePopOpen() && popState.uid === uid) renderProfilePopContent();
 }
 
 // ---------- Messages privés ----------
@@ -912,6 +920,7 @@ function addMessage({ author, author_id, content, ts }, live = false, box = $("m
   const row = el("div", (live ? "fx-message " : "") + "flex gap-4 px-4 transition-colors hover:bg-hov2 " + (grouped ? "py-0.5" : "mt-4 py-0.5"));
 
   const left = grouped ? el("div", "w-10 shrink-0") : avatarFace(author_id, author, "h-10 w-10 shrink-0 font-medium");
+  if (!grouped && author_id != null) { left.dataset.openProfile = String(author_id); left.dataset.profileSide = "right"; }
 
   const body = el("div", "min-w-0");
   if (!grouped) {
@@ -1321,22 +1330,51 @@ function refreshOwnProfileUi() {
 }
 
 // ----- Carte de profil (aperçu de l'éditeur ; prête pour l'affichage du profil)
-function renderProfileCard(p, user) {
-  const card = el("div", "profile-card");
+function renderProfileCard(p, user, opts = {}) {
+  const username = p.username || (user && user.username) || "Utilisateur";
+  const disc = p.discriminator || (user && user.discriminator) || "";
+  const card = el("div", "profile-card" + (opts.big ? " is-big" : ""));
   card.style.background = bgCss(p.bg) || "rgb(var(--c-menu))";
   const lum = p.bg ? p.bg.stops.reduce((n, s) => n + luminance(s.color), 0) / p.bg.stops.length : 0.1;
   card.style.color = lum > 0.62 ? "#15161a" : "#f5f6fa";
   const banner = el("div", "banner-box");
   if (p.banner) paintCropped(banner, resolveUrl(p.banner), p.banner_crop, 2.5);
   else banner.style.background = "rgba(0,0,0,.28)";
-  const face = el("div", "profile-card-avatar");
+  const avatarBox = el("div", "profile-card-avatar");
+  const face = el("div", "profile-card-face");
   if (p.avatar) paintCropped(face, resolveUrl(p.avatar), p.avatar_crop, 1);
+  avatarBox.append(face);
+  if (opts.status) {
+    const dot = el("span", "status-dot profile-card-dot");
+    dot.dataset.status = opts.status;
+    avatarBox.append(dot);
+  }
   const body = el("div", "px-4 pb-4");
-  const name = el("div", "text-xl font-bold leading-tight");
-  const nameNode = el("span", "", p.display_name || user.username);
+  const name = el("div", "profile-card-name font-bold leading-tight");
+  const nameNode = el("span", "", p.display_name || username);
   applyNameStyle(nameNode, p.name_style);
   name.append(nameNode);
-  body.append(face, name, el("div", "text-sm opacity-70", `${user.username}#${user.discriminator}`));
+  body.append(avatarBox, name, el("div", "text-sm opacity-70", disc ? `${username}#${disc}` : username));
+  if (opts.status) {
+    const row = el("div", "mt-2 flex items-center gap-2 text-sm");
+    const dot = el("span", "status-dot h-2.5 w-2.5 rounded-full");
+    dot.dataset.status = opts.status;
+    row.append(dot, el("span", "opacity-90", STATUS_LABEL[opts.status] || "Hors ligne"));
+    body.append(row);
+  }
+  if (opts.roles && opts.roles.length) {
+    body.append(el("div", "mt-3 text-xs font-semibold uppercase opacity-60", "Rôles"));
+    const chips = el("div", "mt-1 flex flex-wrap gap-1");
+    for (const r of opts.roles) {
+      const chip = el("span", "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs");
+      chip.style.background = "rgba(128,128,128,.25)";
+      const dot = el("span", "h-2.5 w-2.5 rounded-full");
+      dot.style.background = r.color || "#80848e";
+      chip.append(dot, el("span", "", r.name));
+      chips.append(chip);
+    }
+    body.append(chips);
+  }
   card.append(banner, body);
   return card;
 }
@@ -1600,7 +1638,7 @@ function renderPreview() {
   if (!pe.d || !state.me) return;
   const d = pe.d;
   const prof = { id: state.userId, display_name: d.display_name.trim(), avatar: peAvatarSrc(), avatar_crop: peAvatarCrop(), banner: peBannerSrc(), banner_crop: peBannerCrop(), bg: d.bg, name_style: d.name_style };
-  $("pe-preview").replaceChildren(renderProfileCard(prof, state.me));
+  $("pe-preview").replaceChildren(renderProfileCard(prof, state.me, { status: (state.me && state.me.status) || "online" }));
 }
 function schedulePreview() {
   if (pe.timer) return;
@@ -1805,6 +1843,188 @@ $("profile-editor").addEventListener("close", () => {
   pe.d = null;
 });
 
+// ---------- Statuts, carte de profil (fenêtre contextuelle) et profil complet ----------
+const STATUSES = [["online", "En ligne"], ["idle", "Inactif"], ["dnd", "Indisponible"], ["busy", "Occupé"], ["offline", "Hors ligne"]];
+const STATUS_LABEL = Object.fromEntries(STATUSES);
+const statusOf = (u) => (u && u.status) || (u && u.online ? "online" : "offline");
+const statusLabel = (u) => STATUS_LABEL[statusOf(u)] || "Hors ligne";
+
+function refreshOwnStatusUi() {
+  $("me-dot").dataset.status = (state.me && state.me.status) || "online";
+}
+async function setStatus(st) {
+  try { await api("/me/status", "PUT", { status: st }); } catch { return; }
+  state.me.status = st;
+  state.me.online = st !== "offline";
+  const prof = state.profiles.get(state.userId);
+  if (prof) prof.status = st;
+  refreshOwnStatusUi();
+  closeProfilePop();
+}
+
+/** Profil d'un utilisateur, immédiatement (depuis le cache ou en le demandant au serveur). */
+async function loadProfileNow(uid) {
+  const cached = state.profiles.get(uid);
+  if (cached) return cached;
+  try {
+    const list = await api(`/profiles?ids=${uid}`);
+    list.forEach((p) => state.profiles.set(p.id, p));
+    if (!state.profiles.has(uid)) state.profiles.set(uid, null);
+    hydrateProfile(uid);
+  } catch { return null; }
+  return state.profiles.get(uid) || null;
+}
+
+const popState = { anchor: null, uid: null, side: "auto", guildId: null };
+const profilePopOpen = () => !$("profile-pop").classList.contains("hidden");
+function closeProfilePop() {
+  $("profile-pop").classList.add("hidden");
+  popState.anchor = null;
+  popState.uid = null;
+}
+
+function profileRolesFor(uid, guildId) {
+  const g = guildId != null ? state.guilds.find((x) => x.id === guildId) : null;
+  const m = g && guildMembers(g.id).find((x) => x.id === uid);
+  return m ? memberRoles(g, m) : [];
+}
+const profileStatusFor = (p, uid) => (uid === state.userId ? (state.me.status || "online") : p.status || "offline");
+
+function profileActions(p, uid, { big = false, guildId = null } = {}) {
+  const box = el("div", "flex flex-wrap gap-2");
+  if (uid !== state.userId) {
+    box.append(textButton("ph-chat-circle", "Message", () => {
+      closeProfilePop();
+      if ($("profile-view").open) $("profile-view").close();
+      openDmWith({ user_id: uid });
+    }));
+    const f = state.friends;
+    const known = [...f.friends, ...f.incoming, ...f.outgoing].some((u) => u.id === uid);
+    if (!known && p.username) {
+      box.append(textButton("ph-user-plus", "Ajouter en ami", async () => {
+        try { await api("/friend-requests", "POST", { tag: `${p.username}#${p.discriminator}` }); loadFriends(); } catch { /* déjà ami, bloqué... */ }
+      }));
+    }
+  } else {
+    box.append(textButton("ph-pencil-simple", "Modifier le profil", () => {
+      closeProfilePop();
+      if ($("profile-view").open) $("profile-view").close();
+      openProfileEditor();
+    }));
+  }
+  if (!big) box.append(textButton("ph-arrows-out-simple", "Profil complet", () => { closeProfilePop(); openProfileView(uid, { guildId }); }));
+  return box;
+}
+
+function statusPicker() {
+  const list = el("div", "mt-3 space-y-0.5 border-t border-line pt-3");
+  list.append(el("p", "px-2 pb-1 text-xs font-semibold uppercase text-muted", "Statut"));
+  const current = (state.me && state.me.status) || "online";
+  for (const [id, label] of STATUSES) {
+    const on = current === id;
+    const b = el("button", "flex w-full items-center gap-3 rounded px-2 py-1.5 text-left text-sm transition-colors hover:bg-hov2 " + (on ? "bg-hov text-hi" : ""));
+    const dot = el("span", "status-dot h-3 w-3 shrink-0 rounded-full");
+    dot.dataset.status = id;
+    b.append(dot, el("span", "flex-1", label));
+    if (id === "offline") b.title = "Tu apparais hors ligne pour les autres";
+    if (on) b.append(el("i", "ph ph-check"));
+    b.onclick = () => setStatus(id);
+    list.append(b);
+  }
+  return list;
+}
+
+function renderProfilePopContent() {
+  const uid = popState.uid;
+  const p = state.profiles.get(uid);
+  if (!p) return;
+  const body = el("div", "p-3");
+  body.append(profileActions(p, uid, { guildId: popState.guildId }));
+  if (uid === state.userId) body.append(statusPicker());
+  $("profile-pop").replaceChildren(
+    renderProfileCard(p, null, { status: profileStatusFor(p, uid), roles: profileRolesFor(uid, popState.guildId) }),
+    body,
+  );
+}
+function placePop(pop, anchor, side) {
+  const r = anchor.getBoundingClientRect();
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  if (side === "auto") side = r.left > innerWidth / 2 ? "left" : "right";
+  let x = r.right + 8, y = r.top;
+  if (side === "above") { x = r.left; y = r.top - h - 8; }
+  else if (side === "left") { x = r.left - w - 8; y = r.top; }
+  else if (side === "below") { x = r.left; y = r.bottom + 8; }
+  pop.style.left = clamp(x, 8, innerWidth - w - 8) + "px";
+  pop.style.top = clamp(y, 8, innerHeight - h - 8) + "px";
+}
+async function openProfilePopover(anchor, uid, { side = "auto", guildId = null } = {}) {
+  if (profilePopOpen() && popState.anchor === anchor) { closeProfilePop(); return; }
+  closeMenu();
+  closeInbox();
+  closeCtx();
+  const p = await loadProfileNow(uid);
+  if (!p) return;
+  Object.assign(popState, { anchor, uid, side, guildId });
+  renderProfilePopContent();
+  const pop = $("profile-pop");
+  pop.classList.remove("hidden");
+  placePop(pop, anchor, side);
+}
+
+// clic sur un nom ou un avatar (membres, messages, panneau utilisateur) : carte de profil
+document.addEventListener("click", (e) => {
+  const opener = e.target && e.target.closest ? e.target.closest("[data-open-profile]") : null;
+  if (opener) {
+    const inGuild = !!opener.closest("#members-list, #messages");
+    openProfilePopover(opener, Number(opener.dataset.openProfile), {
+      side: opener.dataset.profileSide || "auto",
+      guildId: inGuild ? state.guildId : null,
+    });
+    return;
+  }
+  if (!profilePopOpen()) return;
+  if (e.composedPath().includes($("profile-pop"))) return;
+  closeProfilePop();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeProfilePop(); });
+
+/** Menu d'un utilisateur (clic droit sur un nom ou un avatar dans les messages, etc.). */
+function userMenuItems(uid, guildId) {
+  const p = state.profiles.get(uid);
+  const me = uid === state.userId;
+  const tag = p && p.username ? `${p.username}#${p.discriminator}` : null;
+  const f = state.friends;
+  const known = [...f.friends, ...f.incoming, ...f.outgoing].some((u) => u.id === uid);
+  const items = [["Profil", "ph-user-circle", () => openProfileView(uid, { guildId })]];
+  if (!me) items.push(["Envoyer un message", "ph-chat-circle", () => openDmWith({ user_id: uid })]);
+  if (!me && !known && tag) items.push(["Ajouter en ami", "ph-user-plus", () => api("/friend-requests", "POST", { tag }).then(loadFriends).catch(() => {})]);
+  if (tag) items.push(["Copier l'identifiant", "ph-copy", () => copyText(tag)]);
+  return items;
+}
+
+// ----- Profil complet (menu « Profil ») : la carte en grand, avec un espace réservé aux widgets
+async function openProfileView(uid, { guildId = null } = {}) {
+  closeProfilePop();
+  closeMenu();
+  const p = await loadProfileNow(uid);
+  if (!p) return;
+  const body = $("pv-body");
+  body.replaceChildren();
+  const left = el("div", "w-[24rem] shrink-0 space-y-3");
+  left.append(
+    renderProfileCard(p, null, { big: true, status: profileStatusFor(p, uid), roles: profileRolesFor(uid, guildId) }),
+    profileActions(p, uid, { big: true, guildId }),
+  );
+  const right = el("div", "min-w-0 flex-1");
+  right.append(el("p", "mb-2 text-xs font-semibold uppercase text-muted", "Widgets"));
+  const slot = el("div", "widgets-slot");
+  slot.append(el("i", "ph ph-squares-four text-3xl"), el("p", "mt-2 text-sm", "Cet espace accueillera les widgets du profil."));
+  right.append(slot);
+  body.append(left, right);
+  if (!$("profile-view").open) $("profile-view").showModal();
+}
+$("pv-close").addEventListener("click", () => $("profile-view").close());
+
 // ---------- Membres, rôles et paramètres du serveur ----------
 const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };
 const can = (g, bit) => !!g && (g.permissions & bit) !== 0;
@@ -1881,7 +2101,10 @@ function authorSpan(author, authorId, box) {
     roleColor = (m && nameColor(g, m)) || "";
   }
   if (authorId == null) return el("span", "font-medium text-hi mr-2", author);
-  return nameSpan(authorId, author, "font-medium text-hi mr-2", roleColor);
+  const span = nameSpan(authorId, author, "font-medium text-hi mr-2", roleColor);
+  span.dataset.openProfile = String(authorId);
+  span.dataset.profileSide = "right";
+  return span;
 }
 
 // ----- Panneau des membres (à droite du salon) -----
@@ -1920,6 +2143,8 @@ function memberRow(g, m, dim) {
     row.append(crown);
   }
   row.dataset.memberId = String(m.id); // clic droit : menu du membre
+  row.dataset.openProfile = String(m.id); // clic : carte de profil
+  row.dataset.profileSide = "left";
   return row;
 }
 
@@ -1928,7 +2153,7 @@ function memberMenuItems(g, m) {
   const f = state.friends;
   const known = [...f.friends, ...f.incoming, ...f.outgoing].some((u) => u.id === m.id);
   const tag = `${m.username}#${m.discriminator}`;
-  const items = [];
+  const items = [["Profil", "ph-user-circle", () => openProfileView(m.id, { guildId: g.id })]];
   if (!me) items.push(["Envoyer un message", "ph-chat-circle", () => openDmWith({ user_id: m.id })]);
   if (!me && !known) {
     items.push(["Ajouter en ami", "ph-user-plus", () => api("/friend-requests", "POST", { tag }).then(loadFriends).catch(() => {})]);
@@ -2023,6 +2248,12 @@ document.addEventListener("contextmenu", (e) => {
     const g = currentGuild();
     const m = g && guildMembers(g.id).find((x) => x.id === Number(memberRow.dataset.memberId));
     if (g && m) openMenuAt(e.clientX, e.clientY, memberMenuItems(g, m));
+    return;
+  }
+  const who = t.closest("[data-open-profile]");
+  if (who) {
+    const inGuild = !!who.closest("#messages");
+    openMenuAt(e.clientX, e.clientY, userMenuItems(Number(who.dataset.openProfile), inGuild ? state.guildId : null));
   }
 });
 window.addEventListener("blur", closeMenu);
@@ -2590,7 +2821,7 @@ document.addEventListener("click", (e) => {
   if (path.includes($("inbox")) || (inboxState.anchor && path.includes(inboxState.anchor))) return;
   closeInbox();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeInbox(); closeMenu(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeInbox(); closeMenu(); closeProfilePop(); } });
 
 // Page et script de versions différentes : on le dit clairement
 window.addEventListener("load", () => {

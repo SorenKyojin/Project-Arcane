@@ -295,10 +295,17 @@ html[data-theme="aero"]   { --sb-thumb: rgb(40 100 160 / .30); --sb-thumb-hover:
 .crop-edit:active { cursor: grabbing; }
 .banner-box { width: 100%; aspect-ratio: 5 / 2; }
 .profile-card { width: 100%; overflow: hidden; border-radius: 14px; box-shadow: var(--dlg-fx); }
-.profile-card-avatar {
-  position: relative; width: 84px; height: 84px; margin-top: -42px; margin-bottom: 8px; overflow: hidden;
-  border-radius: 9999px; border: 5px solid rgb(var(--c-menu)); background: rgb(var(--c-accent)); container-type: size;
+.profile-card-avatar { position: relative; width: 84px; height: 84px; margin-top: -42px; margin-bottom: 8px; }
+.profile-card-face {
+  position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: 9999px; container-type: size;
+  border: 5px solid rgb(var(--c-menu)); background: rgb(var(--c-accent));
 }
+.profile-card-dot { position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; border-radius: 9999px; border: 5px solid rgb(var(--c-menu)); }
+.profile-card-name { font-size: 1.25rem; }
+.profile-card.is-big .banner-box { aspect-ratio: 5 / 2; }
+.profile-card.is-big .profile-card-avatar { width: 116px; height: 116px; margin-top: -58px; }
+.profile-card.is-big .profile-card-dot { width: 30px; height: 30px; border-width: 6px; }
+.profile-card.is-big .profile-card-name { font-size: 1.75rem; }
 .avatar-choice { width: 3rem; height: 3rem; overflow: hidden; border-radius: 9999px; transition: transform .12s; }
 .avatar-choice:hover { transform: scale(1.06); }
 .avatar-choice img { width: 100%; height: 100%; object-fit: cover; }
@@ -316,6 +323,30 @@ input[type="range"] { accent-color: rgb(var(--c-accent)); }
 /* pseudonyme animé */
 @keyframes name-shift { 0% { background-position: 0% 50%; } 100% { background-position: 100% 50%; } }
 .name-anim { animation: name-shift 5s ease-in-out infinite alternate; }
+
+/* Pastilles de statut */
+.status-dot { background: #80848e; }
+.status-dot[data-status="online"]  { background: #23a55a; }
+.status-dot[data-status="idle"]    { background: #f0b232; }
+.status-dot[data-status="dnd"]     { background: #f23f42; }
+.status-dot[data-status="busy"]    { background: #f97316; }
+.status-dot[data-status="offline"] { background: #80848e; }
+
+/* Éléments qui ouvrent un profil au clic */
+[data-open-profile] { cursor: pointer; }
+span[data-open-profile]:hover { text-decoration: underline; }
+
+/* Carte de profil contextuelle et espace réservé aux widgets */
+#profile-pop {
+  background-color: rgb(var(--c-menu)); background-image: var(--g-dlg); box-shadow: var(--dlg-fx); border-radius: 14px;
+  -webkit-backdrop-filter: var(--dlg-blur); backdrop-filter: var(--dlg-blur);
+}
+#profile-pop:not(.hidden) { animation: fx-pop .12s ease-out; }
+#profile-pop .profile-card { box-shadow: none; border-radius: 14px 14px 0 0; }
+.widgets-slot {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 14rem; padding: 1.5rem;
+  border: 2px dashed var(--line, rgb(var(--c-muted) / .4)); border-radius: 14px; color: rgb(var(--c-muted)); text-align: center;
+}
 
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
