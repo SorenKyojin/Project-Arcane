@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 11; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 11;
+window.ARCANE_JS = 12; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 12;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -38,7 +38,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 10;
+const CLIENT_API_VERSION = 11;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -118,8 +118,11 @@ function getAudio(src) {
   return audio;
 }
 
+/** Statut « Indisponible » (pastille rouge) : tous les sons et notifications du bureau sont coupés. */
+function isDnd() { return !!(state.me && state.me.status === "dnd"); }
+
 function playSound(src, { bypassMute = false, throttleMs = 400 } = {}) {
-  if (!bypassMute && !soundPrefs.soundEnabled) return;
+  if (!bypassMute && (!soundPrefs.soundEnabled || isDnd())) return;
   const now = Date.now();
   if (throttleMs && now - lastSoundAt < throttleMs) return;
   lastSoundAt = now;
@@ -191,7 +194,7 @@ async function requestDesktopPermission() {
 
 async function notifyDesktop({ title, body, tag, onClick, force = false }) {
   if (!desktopPrefs.enabled) return;
-  if (!force && document.hasFocus()) return; // tu as déjà Arcane sous les yeux
+  if (!force && (isDnd() || document.hasFocus())) return; // « Indisponible » : silence ; sinon tu as déjà Arcane sous les yeux
   const text = body && body.length > 140 ? body.slice(0, 137) + "…" : body || "";
   try {
     const t = tauriNotif();
@@ -931,7 +934,11 @@ function addMessage({ author, author_id, content, ts }, live = false, box = $("m
     );
     body.append(head);
   }
-  body.append(el("p", "whitespace-pre-wrap break-words", content)); // textContent : pas d'injection HTML
+  const rendered = renderContent(content, box.id === "messages" ? currentGuild() : null); // nœuds de texte : pas d'injection HTML
+  const textEl = el("p", "whitespace-pre-wrap break-words");
+  textEl.append(rendered.frag);
+  body.append(textEl);
+  if (rendered.mentionsMe && author_id !== state.userId) row.classList.add("msg-mentioned");
 
   row.append(left, body);
   box.append(row);
@@ -1133,6 +1140,7 @@ $("composer").addEventListener("submit", (e) => {
   if (!v || !state.channelId || !ws || ws.readyState !== WebSocket.OPEN) return;
   ws.send(JSON.stringify({ channel_id: state.channelId, content: v }));
   $("input").value = "";
+  closeSuggest();
 });
 
 $("dm-composer").addEventListener("submit", (e) => {
@@ -1255,6 +1263,34 @@ function hydrateProfile(uid) {
   document.querySelectorAll(`[data-avatar-uid="${uid}"]`).forEach((f) => fillAvatar(f, uid, f.dataset.fallback));
   document.querySelectorAll(`[data-name-uid="${uid}"]`).forEach((n) => fillName(n));
   if (state.me && uid === state.me.id) refreshOwnProfileUi();
+  if (applyIdentity(uid)) { renderMembers(); renderHomeAll(); }
+}
+
+/** Reporte le pseudo et le discriminant actuels d'un utilisateur dans les listes déjà chargées. */
+function applyIdentity(uid) {
+  const p = state.profiles.get(uid);
+  if (!p || !p.username) return false;
+  let changed = false;
+  const upd = (u) => {
+    if (u.id === uid && (u.username !== p.username || u.discriminator !== p.discriminator)) {
+      u.username = p.username;
+      u.discriminator = p.discriminator;
+      changed = true;
+    }
+  };
+  Object.values(state.friends).forEach((list) => list.forEach(upd));
+  state.dms.forEach((d) => upd(d.user));
+  state.members.forEach((list) => list.forEach(upd));
+  if (state.me && state.me.id === uid) { upd(state.me); refreshOwnIdentityUi(); }
+  return changed;
+}
+function refreshOwnIdentityUi() {
+  if (!state.me) return;
+  const tag = `${state.me.username}#${state.me.discriminator}`;
+  $("me-sub").textContent = "#" + state.me.discriminator;
+  $("me-tag").textContent = tag;
+  $("my-tag-inline").textContent = tag;
+  refreshOwnProfileUi();
 }
 
 function fillAvatar(face, uid, name) {
@@ -1303,12 +1339,12 @@ function applyNameStyle(node, st, roleColor = "") {
 /** Pseudonyme d'affichage s'il existe, sinon pseudo (texte brut, pour les titres et notifications). */
 function displayName(uid, username) {
   const p = state.profiles.get(uid);
-  return (p && p.display_name) || username;
+  return (p && (p.display_name || p.username)) || username;
 }
 function fillName(node) {
   const uid = Number(node.dataset.nameUid);
   const p = state.profiles.get(uid);
-  node.textContent = (p && p.display_name) || node.dataset.fallback;
+  node.textContent = (p && (p.display_name || p.username)) || node.dataset.fallback;
   applyNameStyle(node, p && p.name_style, node.dataset.roleColor || "");
   if (p === undefined) ensureProfiles([uid]);
 }
@@ -1403,7 +1439,9 @@ function rangeInput(min, max, step, value, onInput) {
   const r = document.createElement("input");
   r.type = "range"; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(value);
   r.className = "w-full";
-  r.oninput = () => onInput(Number(r.value));
+  r.sync = () => r.style.setProperty("--pct", ((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100 + "%");
+  r.sync();
+  r.oninput = () => { r.sync(); onInput(Number(r.value)); };
   return r;
 }
 function colorInput(value, onInput) {
@@ -1553,10 +1591,11 @@ function cropperBlock({ boxAr, width, url, crop, onChange }) {
     e.preventDefault();
     crop.s = clamp(crop.s * (e.deltaY < 0 ? 1.06 : 0.94), 0.2, 6);
     zoom.value = String(crop.s);
+    zoom.sync();
     upd();
   }, { passive: false });
-  const turn = (deg) => { crop.r = ((crop.r + deg + 540) % 360) - 180; rot.value = String(crop.r); upd(); };
-  const reset = () => { Object.assign(crop, { x: 0, y: 0, s: 1, r: 0 }); zoom.value = "1"; rot.value = "0"; upd(); };
+  const turn = (deg) => { crop.r = ((crop.r + deg + 540) % 360) - 180; rot.value = String(crop.r); rot.sync(); upd(); };
+  const reset = () => { Object.assign(crop, { x: 0, y: 0, s: 1, r: 0 }); zoom.value = "1"; rot.value = "0"; zoom.sync(); rot.sync(); upd(); };
   const buttons = el("div", "flex flex-wrap gap-2");
   buttons.append(
     textButton("ph-arrow-counter-clockwise", "-90°", () => turn(-90)),
@@ -1927,6 +1966,7 @@ function statusPicker() {
     dot.dataset.status = id;
     b.append(dot, el("span", "flex-1", label));
     if (id === "offline") b.title = "Tu apparais hors ligne pour les autres";
+    if (id === "dnd") b.title = "Coupe tous les sons et les notifications du bureau";
     if (on) b.append(el("i", "ph ph-check"));
     b.onclick = () => setStatus(id);
     list.append(b);
@@ -2024,6 +2064,211 @@ async function openProfileView(uid, { guildId = null } = {}) {
   if (!$("profile-view").open) $("profile-view").showModal();
 }
 $("pv-close").addEventListener("click", () => $("profile-view").close());
+
+// ---------- Mentions : mise en forme, liens vers les salons, suggestions ----------
+const isLetter = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+const boundaryBefore = (text, i) => i === 0 || !isLetter(text[i - 1]);
+function boundaryAfter(text, j, sigil) {
+  if (j >= text.length) return true;
+  const c = text[j];
+  return !(isLetter(c) || c === "_" || (sigil === "@" ? c === "#" : c === "-"));
+}
+
+/** Éléments mentionnables d'un serveur : @everyone, @here, membres (@pseudo#discriminant ou @pseudo) et salons (#nom). */
+function mentionCandidates(g) {
+  const out = [{ text: "@everyone", kind: "everyone" }, { text: "@here", kind: "here" }];
+  for (const m of guildMembers(g.id)) {
+    out.push({ text: `@${m.username}#${m.discriminator}`, kind: "user", id: m.id });
+    out.push({ text: `@${m.username}`, kind: "user", id: m.id });
+  }
+  for (const c of g.channels) out.push({ text: `#${c.name}`, kind: "channel", id: c.id });
+  out.sort((x, y) => y.text.length - x.text.length); // la correspondance la plus longue d'abord
+  return out;
+}
+
+function mentionNode(hit, shown) {
+  const s = el("span", "mention", shown);
+  if (hit.kind === "user") {
+    s.dataset.openProfile = String(hit.id);
+    s.dataset.profileSide = "right";
+    if (hit.id === state.userId) s.classList.add("mention-me");
+  } else if (hit.kind === "channel") {
+    s.dataset.channelLink = String(hit.id);
+    s.title = "Aller dans ce salon";
+  } else {
+    s.classList.add("mention-me"); // @everyone et @here te concernent
+  }
+  return s;
+}
+
+/** Transforme le texte d'un message en nœuds : mentions et liens de salons mis en forme, le reste en texte brut. */
+function renderContent(text, g) {
+  const frag = document.createDocumentFragment();
+  let mentionsMe = false;
+  if (!g || !text) { frag.append(document.createTextNode(text || "")); return { frag, mentionsMe }; }
+  const lower = text.toLowerCase();
+  const cands = mentionCandidates(g);
+  let buf = "";
+  const flush = () => { if (buf) { frag.append(document.createTextNode(buf)); buf = ""; } };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if ((ch === "@" || ch === "#") && boundaryBefore(text, i)) {
+      const hit = cands.find((c) => c.text[0] === ch && lower.startsWith(c.text.toLowerCase(), i) && boundaryAfter(text, i + c.text.length, ch));
+      if (hit) {
+        flush();
+        frag.append(mentionNode(hit, text.slice(i, i + hit.text.length)));
+        if (hit.kind === "everyone" || hit.kind === "here" || (hit.kind === "user" && hit.id === state.userId)) mentionsMe = true;
+        i += hit.text.length;
+        continue;
+      }
+    }
+    buf += ch;
+    i++;
+  }
+  flush();
+  return { frag, mentionsMe };
+}
+
+// clic sur un lien de salon (#salon) dans un message
+document.addEventListener("click", (e) => {
+  const link = e.target && e.target.closest ? e.target.closest("[data-channel-link]") : null;
+  if (!link) return;
+  const id = Number(link.dataset.channelLink);
+  const g = currentGuild();
+  if (g && g.channels.some((c) => c.id === id)) {
+    if (state.view !== "guild") setView("guild");
+    selectChannel(id);
+  }
+});
+
+// ----- Suggestions pendant la saisie : « @ » (membres, @everyone, @here) et « # » (salons)
+const sug = { open: false, items: [], index: 0, tok: null };
+function closeSuggest() {
+  sug.open = false;
+  sug.items = [];
+  $("suggest").classList.add("hidden");
+}
+function suggestToken(input) {
+  const caret = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+  const m = /(^|\s)([@#])([^\s@#]*)$/.exec(input.value.slice(0, caret));
+  if (!m) return null;
+  return { sigil: m[2], query: m[3], start: caret - m[3].length - 1, end: caret };
+}
+function buildSuggestions(tok, g) {
+  const q = tok.query.toLowerCase();
+  const rank = (name) => { const n = name.toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : -1; };
+  if (tok.sigil === "#") {
+    return g.channels
+      .map((c) => ({ kind: "channel", label: `#${c.name}`, insert: `#${c.name}`, r: rank(c.name) }))
+      .filter((x) => x.r >= 0)
+      .sort((x, y) => x.r - y.r || x.label.localeCompare(y.label))
+      .slice(0, 8);
+  }
+  const items = [];
+  for (const [name, desc] of [["everyone", "Notifie tous les membres du salon"], ["here", "Notifie les membres du salon en ligne"]]) {
+    if (!q || name.startsWith(q)) items.push({ kind: "special", label: `@${name}`, desc, insert: `@${name}`, r: -1 });
+  }
+  const members = guildMembers(g.id);
+  const found = [];
+  for (const m of members) {
+    const ranks = [rank(m.username), rank(displayName(m.id, m.username))].filter((x) => x >= 0);
+    if (!ranks.length) continue;
+    const dup = members.filter((x) => x.username.toLowerCase() === m.username.toLowerCase()).length > 1;
+    found.push({ kind: "user", member: m, label: displayName(m.id, m.username), sub: `${m.username}#${m.discriminator}`, insert: dup ? `@${m.username}#${m.discriminator}` : `@${m.username}`, r: Math.min(...ranks) });
+  }
+  found.sort((x, y) => x.r - y.r || x.label.localeCompare(y.label, undefined, { sensitivity: "base" }));
+  return [...items, ...found].slice(0, 8);
+}
+function renderSuggest() {
+  const box = $("suggest");
+  box.replaceChildren();
+  sug.items.forEach((it, i) => {
+    const row = el("button", "suggest-row" + (i === sug.index ? " is-on" : ""));
+    row.type = "button";
+    if (it.kind === "user") row.append(avatar(it.member, "h-6 w-6", "border-menu"), el("span", "font-medium", it.label), el("span", "ml-1 text-xs text-muted", it.sub));
+    else if (it.kind === "special") row.append(el("i", "ph ph-users text-xl"), el("span", "font-medium", it.label), el("span", "ml-1 text-xs text-muted", it.desc));
+    else row.append(el("i", "ph ph-hash text-xl"), el("span", "font-medium", it.label.slice(1)));
+    row.addEventListener("mousedown", (e) => { e.preventDefault(); acceptSuggestion(i); }); // mousedown : l'entrée garde le focus
+    box.append(row);
+  });
+}
+function updateSuggest() {
+  const input = $("input");
+  const g = currentGuild();
+  const tok = g && !input.disabled ? suggestToken(input) : null;
+  const items = tok ? buildSuggestions(tok, g) : [];
+  if (!items.length) { closeSuggest(); return; }
+  sug.tok = tok;
+  sug.items = items;
+  sug.index = clamp(sug.index, 0, items.length - 1);
+  sug.open = true;
+  $("suggest").classList.remove("hidden");
+  renderSuggest();
+}
+function acceptSuggestion(i) {
+  const it = sug.items[i];
+  const tok = sug.tok;
+  if (!it || !tok) return;
+  const input = $("input");
+  const insert = it.insert + " ";
+  input.value = input.value.slice(0, tok.start) + insert + input.value.slice(tok.end);
+  const pos = tok.start + insert.length;
+  if (input.setSelectionRange) input.setSelectionRange(pos, pos);
+  closeSuggest();
+  input.focus();
+}
+$("input").addEventListener("input", () => { sug.index = 0; updateSuggest(); });
+$("input").addEventListener("click", updateSuggest);
+$("input").addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateSuggest(); });
+$("input").addEventListener("blur", () => setTimeout(closeSuggest, 120));
+$("input").addEventListener("keydown", (e) => {
+  if (!sug.open) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); sug.index = (sug.index + 1) % sug.items.length; renderSuggest(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); sug.index = (sug.index - 1 + sug.items.length) % sug.items.length; renderSuggest(); }
+  else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); acceptSuggestion(sug.index); }
+  else if (e.key === "Escape") { e.preventDefault(); closeSuggest(); }
+});
+
+// ----- Modifier mon identifiant (pseudo + discriminant)
+const ID_ERRORS = {
+  400: "Pseudo (2 à 32 caractères, sans #) ou discriminant (3 à 5 lettres ou chiffres) invalide.",
+  403: "Mot de passe incorrect.",
+  409: "Cet identifiant est déjà pris.",
+};
+function openIdentityDialog() {
+  if (!state.me) return;
+  $("id-username").value = state.me.username;
+  $("id-disc").value = "";
+  $("id-disc").placeholder = state.me.discriminator;
+  $("id-password").value = "";
+  $("id-error").textContent = "";
+  if ($("settings").open) $("settings").close();
+  $("identity-dialog").showModal();
+}
+$("btn-edit-identity").addEventListener("click", openIdentityDialog);
+$("id-cancel").addEventListener("click", () => $("identity-dialog").close());
+$("identity-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { username: $("id-username").value.trim(), discriminator: $("id-disc").value.trim(), password: $("id-password").value };
+  try {
+    const res = await api("/me/identity", "PUT", body);
+    state.token = res.token; // le jeton contient le pseudo : on le renouvelle et on reconnecte le temps réel
+    try { localStorage.setItem("token", res.token); } catch { /* ignoré */ }
+    state.me.username = res.username;
+    state.me.discriminator = res.discriminator;
+    const old = ws;
+    ws = null;
+    if (old) old.close();
+    connectWs();
+    refreshOwnIdentityUi();
+    state.profiles.delete(state.userId);
+    ensureProfiles([state.userId]);
+    $("identity-dialog").close();
+  } catch (err) {
+    $("id-error").textContent = ID_ERRORS[err.message] || "Impossible de modifier l'identifiant.";
+  }
+});
 
 // ---------- Membres, rôles et paramètres du serveur ----------
 const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };

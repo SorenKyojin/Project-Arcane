@@ -165,7 +165,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 10;
+const API_VERSION: i64 = 11;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -236,7 +236,6 @@ fn new_code() -> String {
 
 fn clean_channel_name(raw: &str) -> String {
     raw.trim()
-        .to_lowercase()
         .chars()
         .map(|c| if c.is_whitespace() { '-' } else { c })
         .collect()
@@ -1640,6 +1639,13 @@ struct ProfileBody {
 }
 
 #[derive(Deserialize)]
+struct IdentityBody {
+    username: String,
+    discriminator: Option<String>,
+    password: String,
+}
+
+#[derive(Deserialize)]
 struct StatusBody {
     status: String,
 }
@@ -1828,6 +1834,77 @@ async fn notify_profile(s: &AppState, uid: i64) {
     let mut ids = presence_audience(&s.db, uid).await;
     ids.push(uid);
     publish_users(&s.tx, ids, serde_json::json!({ "type": "profile_updated", "user_id": uid }));
+}
+
+async fn try_set_identity(db: &SqlitePool, uid: i64, name: &str, disc: &str) -> bool {
+    sqlx::query("UPDATE users SET username = ?, discriminator = ? WHERE id = ?")
+        .bind(name)
+        .bind(disc)
+        .bind(uid)
+        .execute(db)
+        .await
+        .is_ok()
+}
+
+/// Change le pseudo et/ou le discriminant, après confirmation par le mot de passe.
+/// Discriminant vide : on garde l'actuel, ou on en attribue un nouveau s'il est déjà pris avec ce pseudo.
+async fn change_identity(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Json(b): Json<IdentityBody>,
+) -> Result<Json<AuthResp>, StatusCode> {
+    let row = sqlx::query("SELECT discriminator, password_hash FROM users WHERE id = ?")
+        .bind(user.id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(ise)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let current_disc: String = row.get("discriminator");
+    let hash: String = row.get("password_hash");
+    let parsed = PasswordHash::new(&hash).map_err(ise)?;
+    Argon2::default()
+        .verify_password(b.password.as_bytes(), &parsed)
+        .map_err(|_| StatusCode::FORBIDDEN)?; // 403 et non 401 : le client ne doit pas se déconnecter
+
+    let name = b.username.trim().to_string();
+    let n = name.chars().count();
+    if !(2..=32).contains(&n) || name.contains('#') || name.chars().any(|c| c.is_control()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let wanted = b
+        .discriminator
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+    let disc = match wanted {
+        Some(d) => {
+            if !valid_disc(&d) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if !try_set_identity(&s.db, user.id, &name, &d).await {
+                return Err(StatusCode::CONFLICT);
+            }
+            d
+        }
+        None => {
+            if try_set_identity(&s.db, user.id, &name, &current_disc).await {
+                current_disc
+            } else {
+                let mut found = None;
+                for _ in 0..200 {
+                    let d = random_disc();
+                    if try_set_identity(&s.db, user.id, &name, &d).await {
+                        found = Some(d);
+                        break;
+                    }
+                }
+                found.ok_or(StatusCode::CONFLICT)?
+            }
+        }
+    };
+    notify_profile(&s, user.id).await;
+    issue_token(&s, user.id, &name, &disc)
 }
 
 /// Change le statut (En ligne, Inactif, Indisponible, Occupé, Hors ligne). Il est conservé d'une session à l'autre.
@@ -2034,7 +2111,7 @@ fn has_mention(hay: &str, needle: &str) -> bool {
 }
 
 /// Membres du serveur mentionnés dans un message : « @pseudo » ou « @pseudo#discriminant ».
-async fn find_mentions(db: &SqlitePool, gid: i64, author: i64, content: &str) -> Vec<i64> {
+async fn find_mentions(s: &AppState, gid: i64, author: i64, content: &str) -> Vec<i64> {
     if !content.contains('@') {
         return Vec::new();
     }
@@ -2044,12 +2121,19 @@ async fn find_mentions(db: &SqlitePool, gid: i64, author: i64, content: &str) ->
     )
     .bind(gid)
     .bind(author)
-    .fetch_all(db)
+    .fetch_all(&s.db)
     .await
     .unwrap_or_default();
     let hay = content.to_lowercase();
+    // tous les membres ont accès à tous les salons du serveur
+    let everyone = has_mention(&hay, "@everyone");
+    let here = has_mention(&hay, "@here");
     rows.iter()
         .filter(|r| {
+            let uid = r.get::<i64, _>("uid");
+            if everyone || (here && status_of(s, uid) != "offline") {
+                return true;
+            }
             let name = r.get::<String, _>("username").to_lowercase();
             let disc = r.get::<String, _>("disc").to_lowercase();
             has_mention(&hay, &format!("@{name}#{disc}")) || has_mention(&hay, &format!("@{name}"))
@@ -2157,6 +2241,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
     let tx = s.tx.clone();
     let db = s.db.clone();
     let author = claims.name.clone();
+    let st = s.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
             let Message::Text(text) = msg else { continue };
@@ -2220,7 +2305,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
                 continue;
             };
             let mid = res.last_insert_rowid();
-            let mention_ids = find_mentions(&db, gid, uid, &content).await;
+            let mention_ids = find_mentions(&st, gid, uid, &content).await;
             for m in &mention_ids {
                 let _ = sqlx::query("INSERT OR IGNORE INTO message_mentions (message_id, user_id) VALUES (?, ?)")
                     .bind(mid)
@@ -2491,6 +2576,7 @@ async fn main() {
         .route("/api/profiles", get(get_profiles))
         .route("/api/me/profile", put(update_profile))
         .route("/api/me/status", put(set_status))
+        .route("/api/me/identity", put(change_identity))
         .route("/api/me/avatar", post(upload_avatar))
         .route("/api/me/avatar/default", put(set_default_avatar))
         .route("/api/me/banner", post(upload_banner).delete(delete_banner))

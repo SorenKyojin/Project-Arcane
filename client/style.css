@@ -311,7 +311,6 @@ html[data-theme="aero"]   { --sb-thumb: rgb(40 100 160 / .30); --sb-thumb-hover:
 .avatar-choice img { width: 100%; height: 100%; object-fit: cover; }
 .avatar-choice.is-on { box-shadow: 0 0 0 2px rgb(var(--c-chat)), 0 0 0 4px rgb(var(--c-accent)); }
 .color-swatch { width: 3.5rem; height: 2.25rem; padding: 0; border: 0; border-radius: .375rem; background: transparent; cursor: pointer; }
-input[type="range"] { accent-color: rgb(var(--c-accent)); }
 
 /* éditeur de dégradé */
 .grad-handle {
@@ -347,6 +346,48 @@ span[data-open-profile]:hover { text-decoration: underline; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 14rem; padding: 1.5rem;
   border: 2px dashed var(--line, rgb(var(--c-muted) / .4)); border-radius: 14px; color: rgb(var(--c-muted)); text-align: center;
 }
+
+/* Boutons « X » des fenêtres : parfaitement ronds */
+#settings-x, #gs-close, #pe-close, #pv-close, #banner-close {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 2.25rem; height: 2.25rem; padding: 0; line-height: 1; border-radius: 9999px;
+}
+
+/* Barres de réglage (zoom, rotation, angle...) */
+input[type="range"] { -webkit-appearance: none; appearance: none; height: 20px; background: transparent; cursor: pointer; --pct: 50%; }
+input[type="range"]:focus { outline: none; }
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 9999px;
+  background: linear-gradient(to right, rgb(var(--c-accent)) var(--pct), rgb(var(--c-muted) / .35) var(--pct));
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 9999px;
+  background: #fff; border: 3px solid rgb(var(--c-accent)); box-shadow: 0 1px 4px rgb(0 0 0 / .45); transition: transform .12s;
+}
+input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.15); }
+input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgb(var(--c-accent) / .35); }
+input[type="range"]::-moz-range-track { height: 6px; border-radius: 9999px; background: rgb(var(--c-muted) / .35); }
+input[type="range"]::-moz-range-progress { height: 6px; border-radius: 9999px; background: rgb(var(--c-accent)); }
+input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 9999px; background: #fff; border: 3px solid rgb(var(--c-accent)); box-shadow: 0 1px 4px rgb(0 0 0 / .45); }
+
+/* Mentions et liens de salons dans les messages */
+.mention {
+  display: inline-block; padding: 0 3px; border-radius: 4px; font-weight: 500; cursor: pointer;
+  background: rgb(var(--c-accent) / .22); color: rgb(var(--c-link));
+}
+.mention:hover { background: rgb(var(--c-accent) / .42); }
+.mention-me { background: rgb(var(--c-accent) / .38); color: rgb(var(--c-hi)); }
+.msg-mentioned { background: rgb(var(--c-accent) / .10); box-shadow: inset 3px 0 0 rgb(var(--c-accent)); }
+
+/* Suggestions de mentions au-dessus de la zone de saisie */
+#composer { position: relative; }
+#suggest {
+  position: absolute; left: 1rem; right: 1rem; bottom: calc(100% + 6px); z-index: 30; max-height: 18rem; overflow-y: auto;
+  padding: .375rem; border-radius: 10px; background-color: rgb(var(--c-menu)); background-image: var(--g-dlg); box-shadow: var(--dlg-fx);
+}
+.suggest-row { display: flex; align-items: center; gap: .625rem; width: 100%; padding: .375rem .5rem; border-radius: 6px; text-align: left; }
+.suggest-row.is-on, .suggest-row:hover { background: rgb(var(--c-accent)); color: rgb(var(--c-on)); }
+.suggest-row.is-on .text-muted, .suggest-row:hover .text-muted { color: inherit; opacity: .8; }
 
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
