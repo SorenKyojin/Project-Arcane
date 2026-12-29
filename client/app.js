@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 12; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 12;
+window.ARCANE_JS = 13; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 13;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -38,7 +38,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 11;
+const CLIENT_API_VERSION = 12;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -352,7 +352,7 @@ async function auth(mode) {
     if (!res.ok) {
       const errors = mode === "login"
         ? { 401: "Identifiants incorrects.", 409: "Plusieurs comptes portent ce pseudo : saisis pseudo#discriminant." }
-        : { 409: "Ce pseudo existe déjà avec ce discriminant.", 400: "Pseudo (2 à 32 caractères, sans #), discriminant (3 à 5 lettres ou chiffres) ou mot de passe (8 caractères minimum) invalide." };
+        : { 409: "Ce pseudo existe déjà avec ce discriminant.", 400: "Pseudo (2 à 16 caractères, sans #), discriminant (3 à 5 lettres ou chiffres) ou mot de passe (8 caractères minimum) invalide." };
       $("auth-error").textContent = errors[res.status] || "Erreur serveur.";
       return;
     }
@@ -461,6 +461,9 @@ function onEvent(ev) {
     case "members_changed":
     case "channels_changed":
     case "guild_updated": refreshGuild(ev.guild_id); break;
+    case "gallery_changed":
+      if (galOpen() && gal.tab === ev.kind) loadGallery(ev.kind);
+      break;
     case "profile_updated":
       state.profiles.delete(ev.user_id);
       ensureProfiles([ev.user_id]);
@@ -1734,6 +1737,7 @@ function avatarSection() {
     box.append(el("p", "text-xs text-muted", "Ou choisis une image fournie par Arcane :"), grid);
     if (peAvatarCustom() && pe.d.avatar.crop) {
       box.append(cropperBlock({ boxAr: 1, width: 224, url: resolveUrl(peAvatarSrc()), crop: pe.d.avatar.crop, onChange: schedulePreview }));
+      box.append(textButton("ph-share-network", "Partager dans la galerie", () => shareToGallery("avatar")));
     }
   };
   pe.draw.avatar = draw;
@@ -1755,6 +1759,7 @@ function bannerSection() {
     box.append(row);
     if (peBannerSrc() && pe.d.banner.crop) {
       box.append(cropperBlock({ boxAr: 2.5, width: 320, url: resolveUrl(peBannerSrc()), crop: pe.d.banner.crop, onChange: schedulePreview }));
+      box.append(textButton("ph-share-network", "Partager dans la galerie", () => shareToGallery("banner")));
     }
   };
   pe.draw.banner = draw;
@@ -2232,7 +2237,7 @@ $("input").addEventListener("keydown", (e) => {
 
 // ----- Modifier mon identifiant (pseudo + discriminant)
 const ID_ERRORS = {
-  400: "Pseudo (2 à 32 caractères, sans #) ou discriminant (3 à 5 lettres ou chiffres) invalide.",
+  400: "Pseudo (2 à 16 caractères, sans #) ou discriminant (3 à 5 lettres ou chiffres) invalide.",
   403: "Mot de passe incorrect.",
   409: "Cet identifiant est déjà pris.",
 };
@@ -2269,6 +2274,199 @@ $("identity-form").addEventListener("submit", async (e) => {
     $("id-error").textContent = ID_ERRORS[err.message] || "Impossible de modifier l'identifiant.";
   }
 });
+
+// ---------- Galerie : banque d'images publique (photos de profil et bannières) ----------
+const gal = { tab: "avatar", data: { avatar: null, banner: null }, rendered: null };
+const galOpen = () => $("gallery").open;
+const GAL_ERRORS = {
+  400: "Image ou cadrage invalide.",
+  413: "Image trop lourde.",
+  415: "Format non pris en charge (PNG, JPEG, WebP ou GIF).",
+  429: "Tu as déjà partagé 40 images de ce type : supprime-en avant d'en ajouter.",
+};
+const setGalMsg = (text) => { $("gal-msg").textContent = text; };
+
+async function loadGallery(kind) {
+  try { gal.data[kind] = await api(`/gallery?kind=${kind}`); } catch { return; }
+  if (galOpen() && gal.tab === kind) renderGallery();
+}
+function openGallery(tab) {
+  if (tab) gal.tab = tab;
+  setGalMsg("");
+  renderGallery();
+  if (!galOpen()) $("gallery").showModal();
+  loadGallery(gal.tab);
+}
+function setGalleryTab(tab) {
+  if (gal.tab === tab) return;
+  gal.tab = tab;
+  setGalMsg("");
+  renderGallery();
+  loadGallery(tab);
+}
+
+async function useGalleryItem(item) {
+  try {
+    const prof = await api(`/gallery/${item.id}/use`, "POST");
+    state.profiles.set(prof.id, prof);
+    hydrateProfile(prof.id);
+    if (gal.data[item.kind]) gal.data[item.kind].using = item.id;
+    if (pe.d) {
+      // l'éditeur de profil est ouvert en dessous : son brouillon suit, pour ne pas écraser ce choix à l'enregistrement
+      if (item.kind === "avatar") {
+        pe.d.avatar = { url: prof.avatar, crop: prof.avatar_crop ? clone(prof.avatar_crop) : null, file: null, defaultName: null };
+        pe.draw.avatar();
+      } else {
+        pe.d.banner = { url: prof.banner, crop: prof.banner_crop ? clone(prof.banner_crop) : null, file: null, removed: false };
+        pe.draw.banner();
+      }
+      renderPreview();
+    }
+    setGalMsg("");
+    renderGallery();
+  } catch { setGalMsg("Impossible d'utiliser cette image."); }
+}
+async function deleteGalleryItem(item) {
+  try { await api(`/gallery/${item.id}`, "DELETE"); } catch { setGalMsg("Suppression impossible."); }
+  await loadGallery(item.kind);
+}
+async function addToGallery(kind, file) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { setGalMsg(GAL_ERRORS[415]); return; }
+  let prep;
+  try { prep = await prepareUpload(file); } catch { setGalMsg("Impossible de lire cette image."); return; }
+  const limit = (kind === "avatar" ? 8 : 10) * 1024 * 1024;
+  if (prep.blob.size > limit) { setGalMsg(`Image trop lourde (maximum ${limit / 1024 / 1024} Mo).`); return; }
+  setGalMsg("Envoi…");
+  try {
+    await uploadBlob(`/gallery?kind=${kind}`, prep.blob);
+    setGalMsg("");
+  } catch (e) {
+    setGalMsg(GAL_ERRORS[e.message] || "Impossible d'ajouter l'image.");
+  }
+  URL.revokeObjectURL(prep.url);
+  await loadGallery(kind);
+}
+
+/** Bouton « Partager » de l'éditeur de profil : ajoute l'image (avec son cadrage) à la galerie, puis ouvre la galerie. */
+async function shareToGallery(kind) {
+  if (!pe.d) return;
+  const slot = kind === "avatar" ? pe.d.avatar : pe.d.banner;
+  const src = kind === "avatar" ? peAvatarSrc() : peBannerSrc();
+  if (!src) return;
+  setPeMsg("Partage dans la galerie…");
+  try {
+    const blob = slot.file ? slot.file.blob : await (await fetch(resolveUrl(src))).blob();
+    const crop = slot.crop ? `&crop=${encodeURIComponent(JSON.stringify(slot.crop))}` : "";
+    await uploadBlob(`/gallery?kind=${kind}${crop}`, blob);
+    setPeMsg("");
+    openGallery(kind);
+  } catch (e) {
+    setPeMsg(GAL_ERRORS[e.message] || "Impossible de partager l'image.", true);
+  }
+}
+
+function galTile(item, mine) {
+  const ar = item.kind === "avatar" ? 1 : 2.5;
+  const using = !!(gal.data[item.kind] && gal.data[item.kind].using === item.id);
+  const tile = el("div", "gal-tile" + (using ? " is-using" : ""));
+  tile.style.aspectRatio = String(ar);
+  const img = el("div", "gal-img");
+  paintCropped(img, resolveUrl(item.url), item.crop, ar);
+  const use = el("button", "gal-use", "Utiliser");
+  use.type = "button";
+  use.onclick = () => useGalleryItem(item);
+  tile.append(img, use);
+  if (mine) {
+    const del = el("button", "gal-del");
+    del.type = "button";
+    del.title = "Supprimer cette image";
+    del.append(el("i", "ph ph-x"));
+    del.onclick = () => deleteGalleryItem(item);
+    tile.append(del);
+  }
+  return tile;
+}
+
+function galHeader(kind, wide) {
+  const row = el("div", "gal-head" + (wide ? " is-wide" : ""));
+  row.append(el("h3", "gal-title", "Mes images"));
+  const actions = el("div", "gal-actions");
+  const delAll = el("button", "gal-btn gal-btn-red", "Tout supprimer");
+  delAll.type = "button";
+  delAll.disabled = !(gal.data[kind] && gal.data[kind].mine.length);
+  delAll.onclick = () => ask({
+    title: "Tout supprimer ?",
+    text: kind === "avatar" ? "Toutes les photos de profil que tu as partagées seront retirées de la galerie." : "Toutes les bannières que tu as partagées seront retirées de la galerie.",
+    input: false,
+    ok: "Tout supprimer",
+    onSubmit: async () => {
+      try { await api(`/gallery?kind=${kind}`, "DELETE"); await loadGallery(kind); return null; }
+      catch { return "Suppression impossible."; }
+    },
+  });
+  const add = el("label", "gal-btn gal-btn-blue", "Ajouter");
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/png,image/jpeg,image/webp,image/gif";
+  input.className = "hidden";
+  input.onchange = () => { if (input.files && input.files[0]) addToGallery(kind, input.files[0]); input.value = ""; };
+  add.append(input);
+  actions.append(delAll, add);
+  row.append(actions);
+  return row;
+}
+
+function renderGallery() {
+  const kind = gal.tab;
+  $("gal-seg").dataset.tab = kind;
+  $("gal-tab-avatar").classList.toggle("is-on", kind === "avatar");
+  $("gal-tab-banner").classList.toggle("is-on", kind === "banner");
+  const body = $("gal-body");
+  // les positions de défilement sont conservées quand on se contente de rafraîchir la même page
+  const saved = gal.rendered === kind
+    ? [".gal-mine", ".gal-all", ".gal-top", ".gal-hscroll"].map((sel) => { const n = body.querySelector(sel); return n ? [sel, n.scrollTop, n.scrollLeft] : null; }).filter(Boolean)
+    : [];
+  const d = gal.data[kind];
+  const mine = d ? d.mine : [];
+  const all = d ? d.all : [];
+  const empty = (text) => el("p", "gal-empty", d ? text : "Chargement…");
+
+  const mineGrid = el("div", "gal-grid-mine");
+  mine.forEach((it) => mineGrid.append(galTile(it, true)));
+  if (!mine.length) mineGrid.append(empty("Tu n'as encore partagé aucune image."));
+
+  body.replaceChildren();
+  if (kind === "avatar") {
+    // photos de profil : « Mes images » à gauche, galerie à droite avec défilement vertical
+    const wrap = el("div", "gal-photos");
+    const left = el("div", "gal-mine");
+    left.append(galHeader(kind, false), mineGrid);
+    const right = el("div", "gal-all");
+    all.forEach((it) => right.append(galTile(it, false)));
+    if (!all.length) right.append(empty("Aucune image partagée par les autres membres."));
+    wrap.append(left, right);
+    body.append(wrap);
+  } else {
+    // bannières : « Mes images » en haut, galerie en dessous avec défilement horizontal
+    const wrap = el("div", "gal-banners");
+    const top = el("div", "gal-top");
+    top.append(galHeader(kind, true), mineGrid);
+    const bottom = el("div", "gal-bottom");
+    const scroller = el("div", "gal-hscroll");
+    all.forEach((it) => scroller.append(galTile(it, false)));
+    if (!all.length) scroller.append(empty("Aucune image partagée par les autres membres."));
+    bottom.append(el("h3", "gal-title", "Galerie"), scroller);
+    wrap.append(top, bottom);
+    body.append(wrap);
+  }
+  saved.forEach(([sel, t, l]) => { const n = body.querySelector(sel); if (n) { n.scrollTop = t; n.scrollLeft = l; } });
+  gal.rendered = kind;
+}
+
+$("gal-tab-avatar").addEventListener("click", () => setGalleryTab("avatar"));
+$("gal-tab-banner").addEventListener("click", () => setGalleryTab("banner"));
+$("gallery-close").addEventListener("click", () => $("gallery").close());
+$("nav-gallery").addEventListener("click", () => openGallery());
 
 // ---------- Membres, rôles et paramètres du serveur ----------
 const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };

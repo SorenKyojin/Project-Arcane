@@ -37,6 +37,7 @@ use tower_http::{cors::CorsLayer, services::ServeDir, set_header::SetResponseHea
 enum Audience {
     Guild(i64),      // tous les membres d'un serveur
     Users(Vec<i64>), // des utilisateurs précis (amis, messages privés...)
+    All,             // tous les utilisateurs connectés
 }
 
 #[derive(Clone)]
@@ -165,7 +166,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 11;
+const API_VERSION: i64 = 12;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -268,6 +269,10 @@ fn pair(a: i64, b: i64) -> (i64, i64) {
 
 fn publish_guild(tx: &broadcast::Sender<Event>, guild_id: i64, v: serde_json::Value) {
     let _ = tx.send(Event { audience: Audience::Guild(guild_id), json: v.to_string() });
+}
+
+fn publish_all(tx: &broadcast::Sender<Event>, v: serde_json::Value) {
+    let _ = tx.send(Event { audience: Audience::All, json: v.to_string() });
 }
 
 fn publish_users(tx: &broadcast::Sender<Event>, ids: Vec<i64>, v: serde_json::Value) {
@@ -485,7 +490,7 @@ async fn register(
 ) -> Result<Json<AuthResp>, StatusCode> {
     let name = b.username.trim().to_string();
     let n = name.chars().count();
-    if !(2..=32).contains(&n)
+    if !(2..=16).contains(&n)
         || name.contains('#')
         || name.chars().any(|c| c.is_control())
         || b.password.len() < 8
@@ -1868,7 +1873,7 @@ async fn change_identity(
 
     let name = b.username.trim().to_string();
     let n = name.chars().count();
-    if !(2..=32).contains(&n) || name.contains('#') || name.chars().any(|c| c.is_control()) {
+    if !(2..=16).contains(&n) || name.contains('#') || name.chars().any(|c| c.is_control()) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let wanted = b
@@ -2017,7 +2022,7 @@ async fn upload_avatar(
     let file = store_image(user.id, "avatar", &body, 8 * 1024 * 1024).await?;
     ensure_profile_row(&s.db, user.id).await?;
     let old = current_column(&s.db, user.id, "avatar").await;
-    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL WHERE user_id = ?")
+    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL, avatar_gallery = NULL WHERE user_id = ?")
         .bind(format!("up:{file}"))
         .bind(user.id)
         .execute(&s.db)
@@ -2040,7 +2045,7 @@ async fn set_default_avatar(
     }
     ensure_profile_row(&s.db, user.id).await?;
     let old = current_column(&s.db, user.id, "avatar").await;
-    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL WHERE user_id = ?")
+    sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = NULL, avatar_gallery = NULL WHERE user_id = ?")
         .bind(format!("df:{}", b.name))
         .bind(user.id)
         .execute(&s.db)
@@ -2061,7 +2066,7 @@ async fn upload_banner(
     let file = store_image(user.id, "banner", &body, 10 * 1024 * 1024).await?;
     ensure_profile_row(&s.db, user.id).await?;
     let old = current_column(&s.db, user.id, "banner").await;
-    sqlx::query("UPDATE profiles SET banner = ?, banner_crop = NULL WHERE user_id = ?")
+    sqlx::query("UPDATE profiles SET banner = ?, banner_crop = NULL, banner_gallery = NULL WHERE user_id = ?")
         .bind(&file)
         .bind(user.id)
         .execute(&s.db)
@@ -2077,13 +2082,270 @@ async fn upload_banner(
 async fn delete_banner(user: AuthUser, State(s): State<AppState>) -> Result<Json<ProfileDto>, StatusCode> {
     ensure_profile_row(&s.db, user.id).await?;
     let old = current_column(&s.db, user.id, "banner").await;
-    sqlx::query("UPDATE profiles SET banner = NULL, banner_crop = NULL WHERE user_id = ?")
+    sqlx::query("UPDATE profiles SET banner = NULL, banner_crop = NULL, banner_gallery = NULL WHERE user_id = ?")
         .bind(user.id)
         .execute(&s.db)
         .await
         .map_err(ise)?;
     if let Some(n) = old {
         remove_upload_file(&n);
+    }
+    notify_profile(&s, user.id).await;
+    load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+// ---------- Galerie : banque d'images publique (photos de profil et bannières) ----------
+
+#[derive(Deserialize)]
+struct GalleryQuery {
+    kind: String,         // avatar | banner
+    crop: Option<String>, // cadrage (JSON) conservé avec l'image partagée
+}
+
+#[derive(Serialize)]
+struct GalleryItem {
+    id: i64,
+    kind: String,
+    owner_id: i64,
+    url: String,
+    crop: Option<Crop>,
+    created_at: i64,
+}
+
+#[derive(Serialize)]
+struct GalleryResp {
+    mine: Vec<GalleryItem>, // images partagées par l'utilisateur
+    all: Vec<GalleryItem>,  // images partagées par les autres membres
+    using: Option<i64>,     // image de la galerie actuellement utilisée par l'utilisateur
+}
+
+fn gallery_kind_ok(k: &str) -> bool {
+    k == "avatar" || k == "banner"
+}
+
+fn rand_hex() -> String {
+    let mut b = [0u8; 8];
+    OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn gallery_item(r: &sqlx::sqlite::SqliteRow) -> GalleryItem {
+    GalleryItem {
+        id: r.get("id"),
+        kind: r.get("kind"),
+        owner_id: r.get("owner_id"),
+        url: format!("/uploads/{}", r.get::<String, _>("file")),
+        crop: r.get::<Option<String>, _>("crop").and_then(|t| serde_json::from_str(&t).ok()),
+        created_at: r.get("created_at"),
+    }
+}
+
+async fn get_gallery(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Query(q): Query<GalleryQuery>,
+) -> Result<Json<GalleryResp>, StatusCode> {
+    if !gallery_kind_ok(&q.kind) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let rows = sqlx::query(
+        "SELECT id, kind, owner_id, file, crop, created_at FROM gallery WHERE kind = ? ORDER BY id DESC LIMIT 400",
+    )
+    .bind(&q.kind)
+    .fetch_all(&s.db)
+    .await
+    .map_err(ise)?;
+    let mut mine = Vec::new();
+    let mut all = Vec::new();
+    for r in &rows {
+        let it = gallery_item(r);
+        if it.owner_id == user.id {
+            mine.push(it);
+        } else {
+            all.push(it);
+        }
+    }
+    let column = if q.kind == "avatar" { "avatar_gallery" } else { "banner_gallery" };
+    let sql = format!("SELECT {column} AS g FROM profiles WHERE user_id = ?");
+    let using = sqlx::query(&sql)
+        .bind(user.id)
+        .fetch_optional(&s.db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<Option<i64>, _>("g"));
+    Ok(Json(GalleryResp { mine, all, using }))
+}
+
+/// Ajoute une image à la galerie (octets de l'image dans le corps ; le cadrage éventuel dans `crop`).
+async fn gallery_add(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Query(q): Query<GalleryQuery>,
+    body: Bytes,
+) -> Result<Json<GalleryItem>, StatusCode> {
+    if !gallery_kind_ok(&q.kind) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let crop: Option<Crop> = match q.crop.as_deref() {
+        Some(t) if !t.is_empty() => {
+            let c: Crop = serde_json::from_str(t).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !valid_crop(&c) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(c)
+        }
+        _ => None,
+    };
+    let count: i64 = sqlx::query("SELECT COUNT(*) AS n FROM gallery WHERE owner_id = ? AND kind = ?")
+        .bind(user.id)
+        .bind(&q.kind)
+        .fetch_one(&s.db)
+        .await
+        .map_err(ise)?
+        .get("n");
+    if count >= 40 {
+        return Err(StatusCode::TOO_MANY_REQUESTS); // 40 images partagées au maximum par type
+    }
+    let max: usize = (if q.kind == "avatar" { 8 } else { 10 }) * 1024 * 1024;
+    let file = store_image(user.id, &format!("gal-{}", q.kind), &body, max).await?;
+    let crop_json = crop.as_ref().and_then(|c| serde_json::to_string(c).ok());
+    let id = sqlx::query("INSERT INTO gallery (kind, owner_id, file, crop, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(&q.kind)
+        .bind(user.id)
+        .bind(&file)
+        .bind(crop_json)
+        .bind(now())
+        .execute(&s.db)
+        .await
+        .map_err(ise)?
+        .last_insert_rowid();
+    publish_all(&s.tx, serde_json::json!({ "type": "gallery_changed", "kind": q.kind }));
+    let row = sqlx::query("SELECT id, kind, owner_id, file, crop, created_at FROM gallery WHERE id = ?")
+        .bind(id)
+        .fetch_one(&s.db)
+        .await
+        .map_err(ise)?;
+    Ok(Json(gallery_item(&row)))
+}
+
+async fn forget_gallery_links(db: &SqlitePool, gallery_id: i64) {
+    let _ = sqlx::query("UPDATE profiles SET avatar_gallery = NULL WHERE avatar_gallery = ?")
+        .bind(gallery_id)
+        .execute(db)
+        .await;
+    let _ = sqlx::query("UPDATE profiles SET banner_gallery = NULL WHERE banner_gallery = ?")
+        .bind(gallery_id)
+        .execute(db)
+        .await;
+}
+
+async fn gallery_delete(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    let row = sqlx::query("SELECT owner_id, file, kind FROM gallery WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(ise)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if row.get::<i64, _>("owner_id") != user.id {
+        return Err(StatusCode::FORBIDDEN); // on ne supprime que ses propres images
+    }
+    sqlx::query("DELETE FROM gallery WHERE id = ?")
+        .bind(id)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    remove_upload_file(&row.get::<String, _>("file"));
+    forget_gallery_links(&s.db, id).await;
+    publish_all(&s.tx, serde_json::json!({ "type": "gallery_changed", "kind": row.get::<String, _>("kind") }));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// « Tout supprimer » : retire toutes les images partagées par l'utilisateur pour ce type.
+async fn gallery_delete_mine(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Query(q): Query<GalleryQuery>,
+) -> Result<StatusCode, StatusCode> {
+    if !gallery_kind_ok(&q.kind) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let rows = sqlx::query("SELECT id, file FROM gallery WHERE owner_id = ? AND kind = ?")
+        .bind(user.id)
+        .bind(&q.kind)
+        .fetch_all(&s.db)
+        .await
+        .map_err(ise)?;
+    for r in &rows {
+        let id: i64 = r.get("id");
+        remove_upload_file(&r.get::<String, _>("file"));
+        forget_gallery_links(&s.db, id).await;
+    }
+    sqlx::query("DELETE FROM gallery WHERE owner_id = ? AND kind = ?")
+        .bind(user.id)
+        .bind(&q.kind)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    publish_all(&s.tx, serde_json::json!({ "type": "gallery_changed", "kind": q.kind }));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// « Utiliser » : l'image de la galerie devient la photo de profil (ou la bannière) de l'utilisateur.
+/// Le fichier est copié : il appartient désormais à l'utilisateur et survit à la suppression de l'image de la galerie.
+async fn gallery_use(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<ProfileDto>, StatusCode> {
+    let row = sqlx::query("SELECT kind, file, crop FROM gallery WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(ise)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let kind: String = row.get("kind");
+    let file: String = row.get("file");
+    let crop: Option<String> = row.get("crop");
+    let ext = file.rsplit('.').next().unwrap_or("");
+    if !["png", "jpg", "gif", "webp"].contains(&ext) {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let new_name = format!("{}-{}-{}.{}", kind, user.id, rand_hex(), ext);
+    tokio::fs::copy(format!("uploads/{file}"), format!("uploads/{new_name}"))
+        .await
+        .map_err(ise)?;
+    ensure_profile_row(&s.db, user.id).await?;
+    if kind == "avatar" {
+        let old = current_column(&s.db, user.id, "avatar").await;
+        sqlx::query("UPDATE profiles SET avatar = ?, avatar_crop = ?, avatar_gallery = ? WHERE user_id = ?")
+            .bind(format!("up:{new_name}"))
+            .bind(crop)
+            .bind(id)
+            .bind(user.id)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+        if let Some(n) = old.as_deref().and_then(|o| o.strip_prefix("up:")) {
+            remove_upload_file(n);
+        }
+    } else {
+        let old = current_column(&s.db, user.id, "banner").await;
+        sqlx::query("UPDATE profiles SET banner = ?, banner_crop = ?, banner_gallery = ? WHERE user_id = ?")
+            .bind(&new_name)
+            .bind(crop)
+            .bind(id)
+            .bind(user.id)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+        if let Some(n) = old {
+            remove_upload_file(&n);
+        }
     }
     notify_profile(&s, user.id).await;
     load_profile(&s, user.id).await.map(Json).ok_or(StatusCode::NOT_FOUND)
@@ -2221,6 +2483,7 @@ async fn handle_socket(socket: WebSocket, s: AppState, claims: Claims) {
                     let allowed = match &ev.audience {
                         Audience::Guild(g) => is_member(&db_send, *g, uid).await,
                         Audience::Users(v) => v.contains(&uid),
+                        Audience::All => true,
                     };
                     if !allowed {
                         continue;
@@ -2449,6 +2712,26 @@ async fn main() {
             .unwrap();
     }
 
+    // Migration 5 : lien entre le profil et l'image de la galerie utilisée
+    let has_gallery_link = sqlx::query("SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'avatar_gallery'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    let profiles_now = sqlx::query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    if profiles_now && !has_gallery_link {
+        for q in [
+            "ALTER TABLE profiles ADD COLUMN avatar_gallery INTEGER",
+            "ALTER TABLE profiles ADD COLUMN banner_gallery INTEGER",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+    }
+
     for q in [
         "CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2530,7 +2813,17 @@ async fn main() {
             banner_crop TEXT,
             bg TEXT,
             name_style TEXT,
-            status TEXT NOT NULL DEFAULT 'online')",
+            status TEXT NOT NULL DEFAULT 'online',
+            avatar_gallery INTEGER,
+            banner_gallery INTEGER)",
+        "CREATE TABLE IF NOT EXISTS gallery (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            owner_id INTEGER NOT NULL,
+            file TEXT NOT NULL,
+            crop TEXT,
+            created_at INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_gallery_kind ON gallery (kind, id DESC)",
         "CREATE TABLE IF NOT EXISTS dm_reads (
             dm_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -2573,6 +2866,9 @@ async fn main() {
         )
         .route("/api/mentions", get(list_mentions))
         .route("/api/version", get(version))
+        .route("/api/gallery", get(get_gallery).post(gallery_add).delete(gallery_delete_mine))
+        .route("/api/gallery/:id", delete(gallery_delete))
+        .route("/api/gallery/:id/use", post(gallery_use))
         .route("/api/profiles", get(get_profiles))
         .route("/api/me/profile", put(update_profile))
         .route("/api/me/status", put(set_status))
