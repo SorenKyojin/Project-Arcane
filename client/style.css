@@ -408,7 +408,7 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 .gal-btn { display: inline-flex; align-items: center; padding: .4rem 1rem; border-radius: 6px; font-size: .95rem; color: #fff; cursor: pointer; transition: filter .15s; }
 .gal-btn:hover { filter: brightness(1.1); }
 .gal-btn:disabled { opacity: .45; cursor: default; filter: none; }
-.gal-btn-red { background: #d13c3c; }
+.gal-btn-red { background: linear-gradient(to bottom, rgba(206,103,103,1) 0%,rgba(209,60,60,1) 44%,rgba(163,47,47,1) 100%); }
 .gal-btn-blue { background: rgb(var(--c-accent)); background-image: var(--g-accent); }
 .gal-empty { grid-column: 1 / -1; padding: 1.5rem; text-align: center; font-size: .875rem; color: rgb(var(--c-muted)); }
 
@@ -418,7 +418,7 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 .gal-tile.is-using > .gal-img { box-shadow: 0 0 0 3px #23a55a; }
 .gal-use {
   position: absolute; left: 50%; bottom: 10%; transform: translateX(-50%) translateY(6px); opacity: 0; pointer-events: none;
-  padding: .3rem .9rem; border-radius: 6px; background: #23a55a; color: #fff; font-size: .875rem; font-weight: 500;
+  padding: .3rem .9rem; border-radius: 6px; background: linear-gradient(to bottom, rgba(107,206,140,1) 0%,rgba(35,165,90,1) 44%,rgba(57,130,53,1) 100%);; color: #fff; font-size: .875rem; font-weight: 500;
   box-shadow: 0 2px 6px rgb(0 0 0 / .45); transition: opacity .15s, transform .15s;
 }
 .gal-tile:hover .gal-use, .gal-use:focus-visible { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
