@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 13; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 13;
+window.ARCANE_JS = 14; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 14;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -38,7 +38,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 12;
+const CLIENT_API_VERSION = 13;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -461,6 +461,7 @@ function onEvent(ev) {
     case "members_changed":
     case "channels_changed":
     case "guild_updated": refreshGuild(ev.guild_id); break;
+    case "guild_added": addOrRefreshGuild(ev.guild_id); break;
     case "gallery_changed":
       if (galOpen() && gal.tab === ev.kind) loadGallery(ev.kind);
       break;
@@ -851,6 +852,7 @@ function renderGuilds() {
       (active ? "rounded-xl bg-accent text-on" : "rounded-3xl bg-chat text-text hover:rounded-xl hover:bg-accent hover:text-on"), initials(g.name));
     b.title = g.name;
     b.dataset.guildId = String(g.id);
+    if (g.icon) paintCropped(b, resolveUrl(g.icon), g.icon_crop, 1);
     b.onclick = () => selectGuild(g.id);
     wrap.append(pill, b);
     nav.append(wrap);
@@ -1012,20 +1014,7 @@ function addGuildToState(g) {
   selectGuild(g.id);
 }
 
-function openCreateGuild() {
-  ask({
-    title: "Créer un serveur",
-    text: "Donne un nom à ton serveur. Un salon #général sera créé automatiquement.",
-    placeholder: "Nom du serveur",
-    ok: "Créer",
-    alt: { label: "Rejoindre avec un code", run: openJoinGuild },
-    onSubmit: async (name) => {
-      if (!name) return "Le nom est obligatoire.";
-      try { addGuildToState(await api("/guilds", "POST", { name })); return null; }
-      catch { return "Impossible de créer le serveur."; }
-    },
-  });
-}
+// (la fenêtre de création d'un serveur est définie plus bas : « Création d'un serveur »)
 
 function openJoinGuild() {
   ask({
@@ -2468,6 +2457,249 @@ $("gal-tab-banner").addEventListener("click", () => setGalleryTab("banner"));
 $("gallery-close").addEventListener("click", () => $("gallery").close());
 $("nav-gallery").addEventListener("click", () => openGallery());
 
+// ---------- Création d'un serveur : nom, icône, rôles, salons et personnes à ajouter ----------
+const gc = { name: "", icon: { file: null, crop: null }, roles: [], channels: ["général"], members: new Set(), filter: "", busy: false };
+const GC_ERRORS = { 400: "Certaines valeurs sont invalides (nom, rôles ou salons).", 413: "Image trop lourde." };
+
+/** Prépare l'image choisie pour l'icône d'un serveur (même traitement que les autres images : GIF conservé, autres réduites si besoin). */
+async function prepareServerIcon(file, onError) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { onError("Format non pris en charge : PNG, JPEG, WebP ou GIF."); return null; }
+  let prep;
+  try { prep = await prepareUpload(file); } catch { onError("Impossible de lire cette image."); return null; }
+  if (prep.blob.size > 8 * 1024 * 1024) { onError("Image trop lourde (maximum 8 Mo)."); return null; }
+  return prep;
+}
+
+function openCreateGuild() {
+  Object.assign(gc, { name: "", icon: { file: null, crop: null }, roles: [], channels: ["général"], members: new Set(), filter: "", busy: false });
+  $("gc-error").textContent = "";
+  $("gc-create").disabled = false;
+  renderGuildCreate();
+  $("guild-create").showModal();
+}
+
+function gcSection(title, hint, content) {
+  const s = el("section", "mb-7");
+  s.append(el("p", "text-xs font-semibold uppercase text-muted", title));
+  if (hint) s.append(el("p", "mb-2 mt-0.5 text-xs text-muted", hint));
+  s.append(content);
+  return s;
+}
+const gcSwap = (list, i, j) => { if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]]; };
+
+function gcNameAndIcon() {
+  const wrap = el("div", "flex flex-wrap items-start gap-6");
+  const iconBox = el("div", "w-48 shrink-0 space-y-2");
+  const drawIcon = () => {
+    iconBox.replaceChildren();
+    const slot = gc.icon;
+    if (slot.file && slot.crop) {
+      iconBox.append(
+        cropperBlock({ boxAr: 1, width: 176, url: slot.file.url, crop: slot.crop, onChange() {} }),
+        textButton("ph-trash", "Retirer l'icône", () => { slot.file = null; slot.crop = null; drawIcon(); }),
+      );
+      return;
+    }
+    const drop = el("label", "gc-icon-drop");
+    drop.append(el("i", "ph ph-camera text-3xl"), el("span", "text-xs", "Importer une icône"));
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/png,image/jpeg,image/webp,image/gif";
+    input.className = "hidden";
+    input.onchange = async () => {
+      const f = input.files && input.files[0];
+      input.value = "";
+      if (!f) return;
+      const prep = await prepareServerIcon(f, (m) => { $("gc-error").textContent = m; });
+      if (!prep) return;
+      $("gc-error").textContent = "";
+      slot.file = prep;
+      slot.crop = { x: 0, y: 0, s: 1, r: 0, ar: prep.ar };
+      drawIcon();
+    };
+    drop.append(input);
+    iconBox.append(drop);
+  };
+  drawIcon();
+  const nameCol = el("div", "min-w-[16rem] flex-1");
+  const name = el("input", "field mt-1 w-full rounded-lg px-4 py-3 text-base outline-none");
+  name.maxLength = 50;
+  name.placeholder = "Nom du serveur";
+  name.value = gc.name;
+  name.oninput = () => { gc.name = name.value; };
+  nameCol.append(el("p", "text-xs text-muted", "Nom du serveur"), name, el("p", "mt-2 text-xs text-muted", "L'icône est facultative : tu pourras la changer plus tard dans les paramètres du serveur."));
+  wrap.append(iconBox, nameCol);
+  return wrap;
+}
+
+function gcRolesSection() {
+  const box = el("div", "space-y-2");
+  const draw = () => {
+    box.replaceChildren();
+    if (!gc.roles.length) box.append(el("p", "text-sm text-muted", "Aucun rôle pour l'instant. Tu pourras en créer à tout moment dans les paramètres du serveur."));
+    gc.roles.forEach((r, i) => {
+      const row = el("div", "gc-row");
+      const color = colorInput(r.color, (v) => { r.color = v; });
+      const name = el("input", "field min-w-0 flex-1 rounded px-3 py-1.5 text-sm outline-none");
+      name.placeholder = "Nom du rôle";
+      name.maxLength = 32;
+      name.value = r.name;
+      name.oninput = () => { r.name = name.value; };
+      const perms = el("div", "flex flex-wrap gap-1");
+      for (const [bit, short, full] of [[PERM.CHANNELS, "Salons", "Gérer les salons"], [PERM.ROLES, "Rôles", "Gérer les rôles"], [PERM.GUILD, "Serveur", "Gérer le serveur"]]) {
+        const b = el("button", "pill" + (r.permissions & bit ? " is-on" : ""), short);
+        b.type = "button";
+        b.title = full;
+        b.onclick = () => { r.permissions ^= bit; b.classList.toggle("is-on"); };
+        perms.append(b);
+      }
+      row.append(
+        color, name, perms,
+        smallBtn("ph-caret-up", "Monter", () => { gcSwap(gc.roles, i, i - 1); draw(); }, i === 0),
+        smallBtn("ph-caret-down", "Descendre", () => { gcSwap(gc.roles, i, i + 1); draw(); }, i === gc.roles.length - 1),
+        smallBtn("ph-trash", "Supprimer ce rôle", () => { gc.roles.splice(i, 1); draw(); }, false),
+      );
+      box.append(row);
+    });
+    const add = textButton("ph-plus", "Ajouter un rôle", () => {
+      if (gc.roles.length >= 20) return;
+      gc.roles.push({ name: "", color: ROLE_COLORS.find((c) => !gc.roles.some((r) => r.color === c)) || ROLE_COLORS[gc.roles.length % ROLE_COLORS.length], permissions: 0 });
+      draw();
+    });
+    add.disabled = gc.roles.length >= 20;
+    box.append(add);
+  };
+  draw();
+  return box;
+}
+
+function gcChannelsSection() {
+  const box = el("div", "space-y-2");
+  const draw = () => {
+    box.replaceChildren();
+    gc.channels.forEach((c, i) => {
+      const row = el("div", "gc-row");
+      const name = el("input", "field min-w-0 flex-1 rounded px-3 py-1.5 text-sm outline-none");
+      name.placeholder = "nom-du-salon";
+      name.maxLength = 50;
+      name.value = c;
+      name.oninput = () => { gc.channels[i] = name.value; };
+      row.append(
+        el("i", "ph ph-hash shrink-0 text-xl text-muted"), name,
+        smallBtn("ph-caret-up", "Monter", () => { gcSwap(gc.channels, i, i - 1); draw(); }, i === 0),
+        smallBtn("ph-caret-down", "Descendre", () => { gcSwap(gc.channels, i, i + 1); draw(); }, i === gc.channels.length - 1),
+        smallBtn("ph-trash", gc.channels.length <= 1 ? "Il faut au moins un salon" : "Supprimer ce salon", () => { gc.channels.splice(i, 1); draw(); }, gc.channels.length <= 1),
+      );
+      box.append(row);
+    });
+    const add = textButton("ph-plus", "Ajouter un salon", () => {
+      if (gc.channels.length >= 30) return;
+      gc.channels.push("");
+      draw();
+    });
+    add.disabled = gc.channels.length >= 30;
+    box.append(add);
+  };
+  draw();
+  return box;
+}
+
+function gcMembersSection() {
+  const box = el("div");
+  const friends = state.friends.friends;
+  if (!friends.length) {
+    box.append(el("p", "text-sm text-muted", "Tu n'as pas encore d'amis à ajouter. Ajoute-en dans l'onglet Amis, ou invite des personnes avec un code une fois le serveur créé."));
+    return box;
+  }
+  const search = el("input", "field mb-2 w-full rounded-lg px-4 py-2 text-sm outline-none");
+  search.placeholder = "Rechercher un ami";
+  const count = el("p", "mb-2 text-xs text-muted");
+  const list = el("div", "gc-friends");
+  const draw = () => {
+    list.replaceChildren();
+    const q = gc.filter.trim().toLowerCase();
+    const shown = friends
+      .filter((f) => !q || f.username.toLowerCase().includes(q) || displayName(f.id, f.username).toLowerCase().includes(q))
+      .sort((x, y) => x.username.localeCompare(y.username, undefined, { sensitivity: "base" }));
+    for (const f of shown) {
+      const on = gc.members.has(f.id);
+      const row = el("button", "gc-friend" + (on ? " is-on" : ""));
+      row.type = "button";
+      const check = el("span", "gc-check");
+      if (on) check.append(el("i", "ph ph-check"));
+      row.append(check, avatar(f, "h-8 w-8", "border-chat"), nameSpan(f.id, f.username, "font-medium"), el("span", "ml-2 text-xs text-muted", `${f.username}#${f.discriminator}`));
+      row.onclick = () => { if (on) gc.members.delete(f.id); else gc.members.add(f.id); draw(); };
+      list.append(row);
+    }
+    if (!shown.length) list.append(el("p", "p-3 text-sm text-muted", "Aucun ami trouvé."));
+    count.textContent = gc.members.size ? `${gc.members.size} personne${gc.members.size > 1 ? "s" : ""} sélectionnée${gc.members.size > 1 ? "s" : ""}` : "Personne de sélectionné pour l'instant.";
+  };
+  search.oninput = () => { gc.filter = search.value; draw(); };
+  draw();
+  box.append(search, count, list);
+  return box;
+}
+
+function renderGuildCreate() {
+  $("gc-body").replaceChildren(
+    gcSection("Nom et icône", "", gcNameAndIcon()),
+    gcSection("Rôles à créer", "Le premier de la liste est le plus haut dans la hiérarchie. Les pastilles donnent des permissions au rôle.", gcRolesSection()),
+    gcSection("Salons textuels à créer", "Les espaces deviennent des tirets ; les majuscules sont conservées.", gcChannelsSection()),
+    gcSection("Personnes à ajouter", "Seuls tes amis peuvent être ajoutés directement ; les autres peuvent rejoindre avec un code d'invitation.", gcMembersSection()),
+  );
+}
+
+async function createGuildFromDialog() {
+  if (gc.busy) return;
+  const name = gc.name.trim();
+  const err = $("gc-error");
+  if (!name) { err.textContent = "Donne un nom à ton serveur."; return; }
+  gc.busy = true;
+  $("gc-create").disabled = true;
+  err.textContent = "Création du serveur…";
+  try {
+    let g = await api("/guilds", "POST", {
+      name,
+      roles: gc.roles.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), color: r.color, hoist: true, permissions: r.permissions })),
+      channels: gc.channels.map((c) => c.trim()).filter(Boolean),
+      members: [...gc.members],
+    });
+    if (gc.icon.file) {
+      try { g = await uploadBlob(`/guilds/${g.id}/icon?crop=${encodeURIComponent(JSON.stringify(gc.icon.crop))}`, gc.icon.file.blob); }
+      catch { /* le serveur est créé : l'icône pourra être ajoutée dans ses paramètres */ }
+    }
+    if (gc.icon.file) URL.revokeObjectURL(gc.icon.file.url);
+    $("guild-create").close();
+    addGuildToState(g);
+  } catch (e) {
+    err.textContent = GC_ERRORS[e.message] || "Impossible de créer le serveur.";
+    gc.busy = false;
+    $("gc-create").disabled = false;
+  }
+}
+$("gc-close").addEventListener("click", () => $("guild-create").close());
+$("gc-cancel").addEventListener("click", () => $("guild-create").close());
+$("gc-create").addEventListener("click", createGuildFromDialog);
+$("gc-join").addEventListener("click", () => { $("guild-create").close(); openJoinGuild(); });
+
+/** Un autre utilisateur t'a ajouté à son serveur : il apparaît dans la barre de gauche. */
+async function addOrRefreshGuild(gid) {
+  let g;
+  let isNew = false;
+  try {
+    g = normGuild(await api(`/guilds/${gid}`));
+    const i = state.guilds.findIndex((x) => x.id === gid);
+    if (i >= 0) state.guilds[i] = g; else { state.guilds.push(g); isNew = true; }
+  } catch { return; }
+  renderGuilds();
+  if (isNew) {
+    const text = `Tu as été ajouté au serveur « ${g.name} ».`;
+    pushEvent(text);
+    playNotifySound();
+    notifyDesktop({ title: "Nouveau serveur", body: text, tag: `guild-${gid}` });
+  }
+}
+
 // ---------- Membres, rôles et paramètres du serveur ----------
 const PERM = { CHANNELS: 1, ROLES: 2, GUILD: 4 };
 const can = (g, bit) => !!g && (g.permissions & bit) !== 0;
@@ -2702,13 +2934,13 @@ document.addEventListener("contextmenu", (e) => {
 window.addEventListener("blur", closeMenu);
 
 // ----- Paramètres du serveur : aperçu, rôles, membres -----
-const gs = { gid: null, tab: "overview", roleId: null, draft: null, pickFor: null, msg: "", msgBad: false };
+const gs = { gid: null, tab: "overview", roleId: null, draft: null, pickFor: null, msg: "", msgBad: false, icon: { gid: null, file: null, crop: null, removed: false } };
 const gsOpen = () => $("guild-settings").open;
 
 async function openGuildSettings(tab, g = currentGuild()) {
   if (!g) return;
   await ensureMembers(g.id); // nécessaire pour calculer la hiérarchie des rôles
-  Object.assign(gs, { gid: g.id, tab: tab || (can(g, PERM.GUILD) ? "overview" : can(g, PERM.CHANNELS) ? "channels" : "roles"), roleId: null, draft: null, pickFor: null, msg: "", msgBad: false });
+  Object.assign(gs, { gid: g.id, tab: tab || (can(g, PERM.GUILD) ? "overview" : can(g, PERM.CHANNELS) ? "channels" : "roles"), roleId: null, draft: null, pickFor: null, msg: "", msgBad: false, icon: { gid: null, file: null, crop: null, removed: false } });
   renderGuildSettings();
   if (!gsOpen()) $("guild-settings").showModal();
 }
@@ -2882,19 +3114,55 @@ function renderGsOverview(g, body) {
   input.value = g.name;
   input.maxLength = 50;
   label.append(input);
-  const save = el("button", "btn-primary mt-3 rounded bg-accent px-4 py-2 text-sm font-medium text-on", "Enregistrer");
+
+  // icône du serveur (importée, cadrable, ou retirée) ; enregistrée avec le nom
+  if (gs.icon.gid !== g.id) gs.icon = { gid: g.id, file: null, crop: g.icon_crop ? clone(g.icon_crop) : null, removed: false };
+  const slot = gs.icon;
+  const url = slot.file ? slot.file.url : !slot.removed && g.icon ? g.icon : null;
+  if (url && !slot.crop) {
+    ensureCrop(slot, url).then(() => { if (gsOpen() && gs.gid === g.id && gs.tab === "overview") renderGuildSettings(); });
+  }
+  const iconBox = el("div", "mt-2 space-y-2");
+  if (url && slot.crop) iconBox.append(cropperBlock({ boxAr: 1, width: 176, url: resolveUrl(url), crop: slot.crop, onChange() {} }));
+  else if (!url) iconBox.append(el("div", "gc-icon-placeholder", initials(g.name)));
+  const actions = el("div", "flex flex-wrap gap-2");
+  actions.append(fileButton("Importer une image", "image/png,image/jpeg,image/webp,image/gif", async (file) => {
+    const prep = await prepareServerIcon(file, (m) => { setGsMessage(m, true); renderGuildSettings(); });
+    if (!prep) return;
+    slot.file = prep;
+    slot.crop = { x: 0, y: 0, s: 1, r: 0, ar: prep.ar };
+    slot.removed = false;
+    setGsMessage("");
+    renderGuildSettings();
+  }));
+  if (url) actions.append(textButton("ph-trash", "Retirer l'icône", () => { slot.file = null; slot.crop = null; slot.removed = true; renderGuildSettings(); }));
+  iconBox.append(actions);
+
+  const save = el("button", "btn-primary mt-4 rounded bg-accent px-4 py-2 text-sm font-medium text-on", "Enregistrer");
   save.onclick = async () => {
     try {
-      await api(`/guilds/${g.id}`, "PATCH", { name: input.value.trim() });
-      setGsMessage("Nom enregistré.");
+      const name = input.value.trim();
+      if (name !== g.name) await api(`/guilds/${g.id}`, "PATCH", { name });
+      if (slot.file) await uploadBlob(`/guilds/${g.id}/icon?crop=${encodeURIComponent(JSON.stringify(slot.crop))}`, slot.file.blob);
+      else if (slot.removed && g.icon) await api(`/guilds/${g.id}/icon`, "DELETE");
+      else if (g.icon && slot.crop) await api(`/guilds/${g.id}`, "PATCH", { icon_crop: slot.crop });
+      gs.icon = { gid: null, file: null, crop: null, removed: false };
+      setGsMessage("Enregistré.");
       await refreshGuild(g.id);
     } catch {
-      setGsMessage("Impossible d'enregistrer (nom invalide ou droits insuffisants).", true);
+      setGsMessage("Impossible d'enregistrer (nom ou image invalide, ou droits insuffisants).", true);
       renderGuildSettings();
     }
   };
   const owner = guildMembers(g.id).find((m) => m.id === g.owner_id);
-  body.append(label, save, gsMessage(), el("p", "mt-4 text-sm text-muted", `Propriétaire : ${owner ? `${owner.username}#${owner.discriminator}` : "—"}`));
+  body.append(
+    label,
+    el("p", "mt-5 text-xs font-semibold uppercase text-muted", "Icône du serveur"),
+    iconBox,
+    save,
+    gsMessage(),
+    el("p", "mt-4 text-sm text-muted", `Propriétaire : ${owner ? `${owner.username}#${owner.discriminator}` : "—"}`),
+  );
 }
 
 function smallBtn(icon, title, onClick, disabled) {

@@ -135,6 +135,8 @@ struct GuildDto {
     channels: Vec<ChannelDto>,
     roles: Vec<RoleDto>,
     permissions: i64, // permissions de l'utilisateur qui consulte
+    icon: Option<String>,    // icône du serveur (chemin relatif au serveur)
+    icon_crop: Option<Crop>, // cadrage de l'icône
 }
 
 #[derive(Deserialize)]
@@ -153,6 +155,29 @@ struct MoveBody {
 #[derive(Deserialize)]
 struct GuildPatch {
     name: Option<String>,
+    icon_crop: Option<Crop>,
+}
+
+#[derive(Deserialize)]
+struct NewRole {
+    name: String,
+    color: Option<String>,
+    hoist: Option<bool>,
+    permissions: Option<i64>,
+}
+
+/// Création d'un serveur : nom, rôles, salons et personnes à ajouter (l'icône est envoyée ensuite).
+#[derive(Deserialize)]
+struct CreateGuildBody {
+    name: String,
+    roles: Option<Vec<NewRole>>,
+    channels: Option<Vec<String>>,
+    members: Option<Vec<i64>>,
+}
+
+#[derive(Deserialize)]
+struct CropQuery {
+    crop: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -166,7 +191,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 12;
+const API_VERSION: i64 = 13;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -327,7 +352,7 @@ async fn guild_of_channel(db: &SqlitePool, channel_id: i64) -> Result<i64, Statu
 }
 
 async fn load_guild(db: &SqlitePool, id: i64, uid: i64) -> Result<GuildDto, StatusCode> {
-    let g = sqlx::query("SELECT id, name, owner_id FROM guilds WHERE id = ?")
+    let g = sqlx::query("SELECT id, name, owner_id, icon, icon_crop FROM guilds WHERE id = ?")
         .bind(id)
         .fetch_optional(db)
         .await
@@ -348,6 +373,8 @@ async fn load_guild(db: &SqlitePool, id: i64, uid: i64) -> Result<GuildDto, Stat
             .collect(),
         roles: load_roles(db, id).await?,
         permissions: my_perms(db, id, uid).await?,
+        icon: g.get::<Option<String>, _>("icon").map(|n| format!("/uploads/{n}")),
+        icon_crop: g.get::<Option<String>, _>("icon_crop").and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
@@ -625,12 +652,57 @@ async fn list_guilds(
 async fn create_guild(
     user: AuthUser,
     State(s): State<AppState>,
-    Json(b): Json<NameBody>,
+    Json(b): Json<CreateGuildBody>,
 ) -> Result<Json<GuildDto>, StatusCode> {
     let name = b.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 50 {
         return Err(StatusCode::BAD_REQUEST);
     }
+
+    // salons : un salon « général » par défaut si aucun n'est demandé
+    let mut channels: Vec<String> = b
+        .channels
+        .unwrap_or_default()
+        .iter()
+        .map(|c| clean_channel_name(c))
+        .filter(|c| !c.is_empty())
+        .collect();
+    if channels.is_empty() {
+        channels.push("général".to_string());
+    }
+    if channels.len() > 30 || channels.iter().any(|c| c.chars().count() > 50) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    // rôles : le premier de la liste est le plus haut dans la hiérarchie
+    let wanted_roles = b.roles.unwrap_or_default();
+    if wanted_roles.len() > 20 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut roles: Vec<(String, String, bool, i64)> = Vec::new();
+    for r in &wanted_roles {
+        let rn = r.name.trim().to_string();
+        if rn.is_empty() {
+            continue;
+        }
+        let color = r.color.clone().unwrap_or_default();
+        if !valid_role_name(&rn) || !valid_color(&color) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        roles.push((rn, color, r.hoist.unwrap_or(true), r.permissions.unwrap_or(0) & PERM_ALL));
+    }
+
+    // personnes à ajouter : uniquement des amis du créateur
+    let mut members: Vec<i64> = Vec::new();
+    for id in b.members.unwrap_or_default().into_iter().take(200) {
+        if id == user.id || members.contains(&id) {
+            continue;
+        }
+        if are_friends(&s.db, user.id, id).await {
+            members.push(id);
+        }
+    }
+
     let gid = sqlx::query("INSERT INTO guilds (name, owner_id, created_at) VALUES (?, ?, ?)")
         .bind(&name)
         .bind(user.id)
@@ -645,11 +717,42 @@ async fn create_guild(
         .execute(&s.db)
         .await
         .map_err(ise)?;
-    sqlx::query("INSERT INTO channels (guild_id, name, position) VALUES (?, 'général', 1)")
+    for (i, ch) in channels.iter().enumerate() {
+        sqlx::query("INSERT INTO channels (guild_id, name, position) VALUES (?, ?, ?)")
+            .bind(gid)
+            .bind(ch)
+            .bind(i as i64 + 1)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+    }
+    let n = roles.len() as i64;
+    for (i, (rn, color, hoist, perms)) in roles.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO roles (guild_id, name, color, hoist, permissions, position) VALUES (?, ?, ?, ?, ?, ?)",
+        )
         .bind(gid)
+        .bind(rn)
+        .bind(color)
+        .bind(*hoist as i64)
+        .bind(*perms)
+        .bind(n - 1 - i as i64)
         .execute(&s.db)
         .await
         .map_err(ise)?;
+    }
+    for m in &members {
+        sqlx::query("INSERT OR IGNORE INTO members (guild_id, user_id) VALUES (?, ?)")
+            .bind(gid)
+            .bind(*m)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+    }
+    if !members.is_empty() {
+        // les personnes ajoutées voient le serveur apparaître tout de suite
+        publish_users(&s.tx, members, serde_json::json!({ "type": "guild_added", "guild_id": gid }));
+    }
     Ok(Json(load_guild(&s.db, gid, user.id).await?))
 }
 
@@ -1242,6 +1345,88 @@ async fn update_guild(
             .map_err(ise)?;
         publish_guild(&s.tx, gid, serde_json::json!({ "type": "guild_updated", "guild_id": gid }));
     }
+    if let Some(c) = &b.icon_crop {
+        if !valid_crop(c) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        sqlx::query("UPDATE guilds SET icon_crop = ? WHERE id = ?")
+            .bind(serde_json::to_string(c).ok())
+            .bind(gid)
+            .execute(&s.db)
+            .await
+            .map_err(ise)?;
+        publish_guild(&s.tx, gid, serde_json::json!({ "type": "guild_updated", "guild_id": gid }));
+    }
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
+}
+
+/// Remplace l'icône du serveur (octets de l'image dans le corps ; cadrage éventuel dans `crop`).
+async fn upload_guild_icon(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+    Query(q): Query<CropQuery>,
+    body: Bytes,
+) -> Result<Json<GuildDto>, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_GUILD == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let crop: Option<Crop> = match q.crop.as_deref() {
+        Some(t) if !t.is_empty() => {
+            let c: Crop = serde_json::from_str(t).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !valid_crop(&c) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(c)
+        }
+        _ => None,
+    };
+    let file = store_image(user.id, &format!("guild-{gid}"), &body, 8 * 1024 * 1024).await?;
+    let old: Option<String> = sqlx::query("SELECT icon FROM guilds WHERE id = ?")
+        .bind(gid)
+        .fetch_optional(&s.db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<Option<String>, _>("icon"));
+    sqlx::query("UPDATE guilds SET icon = ?, icon_crop = ? WHERE id = ?")
+        .bind(&file)
+        .bind(crop.as_ref().and_then(|c| serde_json::to_string(c).ok()))
+        .bind(gid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old {
+        remove_upload_file(&n);
+    }
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "guild_updated", "guild_id": gid }));
+    Ok(Json(load_guild(&s.db, gid, user.id).await?))
+}
+
+async fn delete_guild_icon(
+    user: AuthUser,
+    State(s): State<AppState>,
+    Path(gid): Path<i64>,
+) -> Result<Json<GuildDto>, StatusCode> {
+    if my_perms(&s.db, gid, user.id).await? & PERM_GUILD == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let old: Option<String> = sqlx::query("SELECT icon FROM guilds WHERE id = ?")
+        .bind(gid)
+        .fetch_optional(&s.db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<Option<String>, _>("icon"));
+    sqlx::query("UPDATE guilds SET icon = NULL, icon_crop = NULL WHERE id = ?")
+        .bind(gid)
+        .execute(&s.db)
+        .await
+        .map_err(ise)?;
+    if let Some(n) = old {
+        remove_upload_file(&n);
+    }
+    publish_guild(&s.tx, gid, serde_json::json!({ "type": "guild_updated", "guild_id": gid }));
     Ok(Json(load_guild(&s.db, gid, user.id).await?))
 }
 
@@ -2732,6 +2917,23 @@ async fn main() {
         }
     }
 
+    // Migration 6 : icône des serveurs
+    let guilds_exists = sqlx::query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'guilds'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    let has_icon = sqlx::query("SELECT 1 FROM pragma_table_info('guilds') WHERE name = 'icon'")
+        .fetch_optional(&db)
+        .await
+        .unwrap()
+        .is_some();
+    if guilds_exists && !has_icon {
+        for q in ["ALTER TABLE guilds ADD COLUMN icon TEXT", "ALTER TABLE guilds ADD COLUMN icon_crop TEXT"] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+    }
+
     for q in [
         "CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2743,7 +2945,9 @@ async fn main() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             owner_id INTEGER NOT NULL,
-            created_at INTEGER NOT NULL)",
+            created_at INTEGER NOT NULL,
+            icon TEXT,
+            icon_crop TEXT)",
         "CREATE TABLE IF NOT EXISTS members (
             guild_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -2857,6 +3061,7 @@ async fn main() {
         .route("/api/guilds", get(list_guilds).post(create_guild))
         .route("/api/guilds/:id", get(get_guild).patch(update_guild))
         .route("/api/guilds/:id/members", get(list_members))
+        .route("/api/guilds/:id/icon", post(upload_guild_icon).delete(delete_guild_icon))
         .route("/api/guilds/:id/roles", post(create_role))
         .route("/api/guilds/:id/roles/:role_id", patch(update_role).delete(delete_role))
         .route("/api/guilds/:id/roles/:role_id/move", post(move_role))
