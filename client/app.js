@@ -1,6 +1,6 @@
 // Client web pur : identique dans le navigateur (PWA) et dans la coque Tauri.
-window.ARCANE_JS = 14; // numéro de version de ce fichier (contrôlé par index.html)
-const CLIENT_BUILD = 14;
+window.ARCANE_JS = 15; // numéro de version de ce fichier (contrôlé par index.html)
+const CLIENT_BUILD = 15;
 
 // Accès aux éléments de la page. Si un élément manque (index.html et app.js de versions différentes),
 // on renvoie un faux élément inoffensif plutôt que de planter tout le script, et on le signale.
@@ -38,7 +38,7 @@ let modalHandler = null;
 let authMode = "login";
 
 // ---------- Bandeau d'information et erreurs inattendues ----------
-const CLIENT_API_VERSION = 13;
+const CLIENT_API_VERSION = 14;
 function showBanner(text) {
   const b = $("banner");
   if (!b) return;
@@ -1179,12 +1179,19 @@ const FONT_STACKS = {
   display: "Impact, 'Arial Black', sans-serif",
   elegant: "'Palatino Linotype', 'Book Antiqua', Palatino, serif",
   tech: "Bahnschrift, 'Lucida Console', monospace",
+  // polices Google Fonts, hébergées localement (client/vendor/fonts, voir scripts/copy-fonts.js)
+  gothic: "'Grenze Gotisch', 'Old English Text MT', serif",
+  doom: "'Pirata One', 'Grenze Gotisch', serif",
+  metal: "'New Rocker', 'Pirata One', serif",
 };
-const FONT_LABELS = { default: "Par défaut", serif: "Classique (serif)", mono: "Machine (mono)", rounded: "Arrondie", script: "Manuscrite", display: "Affiche", elegant: "Élégante", tech: "Technique" };
+const NEW_FONTS = ["gothic", "doom", "metal"]; // signalées par une pastille dans la grille
+const FONT_LABELS = { default: "Par défaut", serif: "Classique (serif)", mono: "Machine (mono)", rounded: "Arrondie", script: "Manuscrite", display: "Affiche", elegant: "Élégante", tech: "Technique", gothic: "Gothique", doom: "Doom", metal: "Metal" };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const clone = (o) => JSON.parse(JSON.stringify(o));
-const gradientCss = (g) => `linear-gradient(${g.angle}deg, ${g.stops.map((s) => `${s.color} ${s.pos}%`).join(", ")})`;
+const gradientCss = (g) => (g.stops.length === 1
+  ? `linear-gradient(${g.angle}deg, ${g.stops[0].color}, ${g.stops[0].color})`
+  : `linear-gradient(${g.angle}deg, ${g.stops.map((s) => `${s.color} ${s.pos}%`).join(", ")})`);
 const bgCss = (bg) => (!bg ? "" : bg.kind === "solid" ? bg.stops[0].color : gradientCss(bg));
 function luminance(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -1302,28 +1309,82 @@ function avatarFace(uid, name, cls) {
 }
 
 // ----- Pseudonyme d'affichage et son style
+// Directions de l'animation : sens du déplacement de l'arc-en-ciel (prisme) ou du reflet (phare).
+// ang : angle du dégradé (dans le sens du déplacement) ; size : taille du motif ; from/to : positions de départ et d'arrivée.
+const DIR_ICONS = { nw: "ph-arrow-up-left", up: "ph-arrow-up", ne: "ph-arrow-up-right", left: "ph-arrow-left", right: "ph-arrow-right", sw: "ph-arrow-down-left", down: "ph-arrow-down", se: "ph-arrow-down-right" };
+const DIR_LABELS = { nw: "Vers le haut à gauche", up: "Vers le haut", ne: "Vers le haut à droite", left: "Vers la gauche", right: "Vers la droite", sw: "Vers le bas à gauche", down: "Vers le bas", se: "Vers le bas à droite" };
+const RAINBOW = ["#ff3b3b", "#ff9f1a", "#ffe14d", "#3ddc6a", "#2ec5ff", "#5b6bff", "#b05bff"];
+// prisme : le motif contient deux cycles et glisse d'exactement un cycle, la boucle est donc sans à-coup
+const PRISM_SPEC = {
+  right: { ang: 90, size: "200% 100%", from: "100% 0%", to: "0% 0%" },
+  left: { ang: 270, size: "200% 100%", from: "0% 0%", to: "100% 0%" },
+  down: { ang: 180, size: "100% 400%", from: "0% 66.667%", to: "0% 0%" },
+  up: { ang: 0, size: "100% 400%", from: "0% 0%", to: "0% 66.667%" },
+  se: { ang: 135, size: "200% 200%", from: "100% 100%", to: "0% 0%" },
+  nw: { ang: 315, size: "200% 200%", from: "0% 0%", to: "100% 100%" },
+  ne: { ang: 45, size: "200% 200%", from: "100% 0%", to: "0% 100%" },
+  sw: { ang: 225, size: "200% 200%", from: "0% 100%", to: "100% 0%" },
+};
+// phare : une bande lumineuse (motif trois fois plus grand que le texte) traverse le texte de part en part, puis fait une pause
+const BEACON_SPEC = {
+  right: { ang: 90, size: "300% 100%", from: "85% 0%", to: "15% 0%" },
+  left: { ang: 270, size: "300% 100%", from: "15% 0%", to: "85% 0%" },
+  down: { ang: 180, size: "100% 300%", from: "0% 85%", to: "0% 15%" },
+  up: { ang: 0, size: "100% 300%", from: "0% 15%", to: "0% 85%" },
+  se: { ang: 135, size: "300% 300%", from: "85% 85%", to: "15% 15%" },
+  nw: { ang: 315, size: "300% 300%", from: "15% 15%", to: "85% 85%" },
+  ne: { ang: 45, size: "300% 300%", from: "85% 15%", to: "15% 85%" },
+  sw: { ang: 225, size: "300% 300%", from: "15% 85%", to: "85% 15%" },
+};
+
 function applyNameStyle(node, st, roleColor = "") {
   const css = node.style;
   css.color = roleColor || "";
   css.fontFamily = "";
+  css.fontSynthesis = "";
   css.backgroundImage = "";
   css.backgroundSize = "";
+  css.backgroundRepeat = "";
+  css.backgroundPosition = "";
   css.webkitBackgroundClip = "";
   css.backgroundClip = "";
   css.webkitTextFillColor = "";
   css.filter = "";
-  node.classList.remove("name-anim");
+  css.removeProperty("--p-from");
+  css.removeProperty("--p-to");
+  node.classList.remove("name-anim", "name-prism", "name-beacon");
   if (!st) return;
-  if (FONT_STACKS[st.font]) css.fontFamily = FONT_STACKS[st.font];
+  if (FONT_STACKS[st.font]) {
+    css.fontFamily = FONT_STACKS[st.font];
+    if (NEW_FONTS.includes(st.font)) css.fontSynthesis = "none"; // ces polices n'ont pas de version grasse : pas de faux gras
+  }
   const first = st.stops[0].color;
+  const clipText = () => { css.webkitBackgroundClip = "text"; css.backgroundClip = "text"; css.webkitTextFillColor = "transparent"; };
   if (st.kind === "solid") {
     css.color = first;
-  } else {
+  } else if (st.kind === "gradient" || st.kind === "animated") {
     css.backgroundImage = gradientCss(st);
-    css.webkitBackgroundClip = "text";
-    css.backgroundClip = "text";
-    css.webkitTextFillColor = "transparent";
+    clipText();
     if (st.kind === "animated") { css.backgroundSize = "300% 100%"; node.classList.add("name-anim"); }
+  } else if (st.kind === "prism") {
+    const sp = PRISM_SPEC[st.dir] || PRISM_SPEC.right;
+    css.backgroundImage = `linear-gradient(${sp.ang}deg, ${[...RAINBOW, ...RAINBOW, RAINBOW[0]].join(", ")})`;
+    css.backgroundSize = sp.size;
+    css.setProperty("--p-from", sp.from);
+    css.setProperty("--p-to", sp.to);
+    clipText();
+    node.classList.add("name-prism");
+  } else if (st.kind === "beacon") {
+    const sp = BEACON_SPEC[st.dir] || BEACON_SPEC.right;
+    const base = st.stops.length > 1 ? gradientCss(st) : `linear-gradient(${first}, ${first})`;
+    css.backgroundImage = `linear-gradient(${sp.ang}deg, transparent 42%, rgba(255, 238, 140, 0.95) 50%, transparent 58%), ${base}`;
+    css.backgroundSize = `${sp.size}, 100% 100%`;
+    css.backgroundRepeat = "no-repeat, no-repeat";
+    css.backgroundPosition = `${sp.from}, 0% 0%`; // animations coupées : la bande reste hors du texte
+    css.setProperty("--p-from", sp.from);
+    css.setProperty("--p-to", sp.to);
+    clipText();
+    node.classList.add("name-beacon");
   }
   if (st.effect === "glow") css.filter = `drop-shadow(0 0 6px ${first})`;
   else if (st.effect === "shadow") css.filter = "drop-shadow(1px 1px 1px rgba(0,0,0,.7))";
@@ -1637,8 +1698,10 @@ async function uploadBlob(path, blob) {
 // ----- Éditeur de profil
 const pe = { d: null, busy: false, draw: {}, timer: null };
 const defNameStyle = (kind) => ({
-  font: "default", kind, angle: 90, effect: "none",
-  stops: kind === "solid" ? [{ color: "#ffffff", pos: 0 }] : [{ color: "#7aa2ff", pos: 0 }, { color: "#d36bff", pos: 100 }],
+  font: "default", kind, angle: 90, effect: "none", dir: "right",
+  stops: kind === "solid" || kind === "prism" ? [{ color: "#ffffff", pos: 0 }]
+    : kind === "beacon" ? [{ color: "#9db4ff", pos: 0 }]
+    : [{ color: "#7aa2ff", pos: 0 }, { color: "#d36bff", pos: 100 }],
 });
 const defBg = (kind) => ({
   kind, angle: 180,
@@ -1646,8 +1709,9 @@ const defBg = (kind) => ({
 });
 function switchKind(obj, kind) {
   obj.kind = kind;
-  if (kind === "solid") obj.stops = [obj.stops[0]];
-  else if (obj.stops.length < 2) obj.stops.push({ color: "#d36bff", pos: 100 });
+  if (kind === "solid" || kind === "prism") obj.stops = [obj.stops[0]];
+  else if (kind !== "beacon" && obj.stops.length < 2) obj.stops.push({ color: "#d36bff", pos: 100 }); // le phare accepte une seule couleur
+  if ((kind === "prism" || kind === "beacon") && !obj.dir) obj.dir = "right";
   return obj;
 }
 
@@ -1767,24 +1831,70 @@ function nameInputSection() {
   return box;
 }
 
+/** Grille de boutons d'aperçu « Aa » (comme sur Discord) ; la police choisie montre le style en cours. */
+function fontGrid(st, onPick) {
+  const grid = el("div", "font-grid");
+  let selected = null;
+  for (const key of Object.keys(FONT_STACKS)) {
+    const on = st.font === key;
+    const b = el("button", "font-tile" + (on ? " is-on" : ""));
+    b.type = "button";
+    b.title = FONT_LABELS[key];
+    const sample = el("span", "font-sample", "Aa");
+    if (FONT_STACKS[key]) sample.style.fontFamily = FONT_STACKS[key];
+    if (NEW_FONTS.includes(key)) b.append(el("span", "font-new"));
+    if (on) { applyNameStyle(sample, st); selected = sample; }
+    b.append(sample);
+    b.onclick = () => { st.font = key; onPick(); };
+    grid.append(b);
+  }
+  grid.refresh = () => { if (selected) applyNameStyle(selected, st); };
+  return grid;
+}
+
+/** Croix directionnelle 3 × 3 : choisit le sens de l'animation. */
+function dirPad(st, onPick) {
+  const pad = el("div", "dir-pad");
+  for (const d of ["nw", "up", "ne", "left", null, "right", "sw", "down", "se"]) {
+    if (!d) { pad.append(el("span", "dir-center")); continue; }
+    const b = el("button", "dir-btn" + (st.dir === d ? " is-on" : ""));
+    b.type = "button";
+    b.title = DIR_LABELS[d];
+    b.append(el("i", `ph ${DIR_ICONS[d]}`));
+    b.onclick = () => onPick(d);
+    pad.append(b);
+  }
+  return pad;
+}
+
 function nameStyleSection() {
   const box = el("div", "space-y-3");
   const draw = () => {
     box.replaceChildren();
     const st = pe.d.name_style;
-    const kinds = [["none", "Aucun style"], ["solid", "Couleur unie"], ["gradient", "Dégradé"], ["animated", "Dégradé animé"]];
+    const kinds = [["none", "Aucun style"], ["solid", "Couleur unie"], ["gradient", "Dégradé"], ["animated", "Dégradé animé"], ["prism", "Prisme"], ["beacon", "Phare"]];
     box.append(labeled("Style", selectEl(kinds, st ? st.kind : "none", (v) => {
       pe.d.name_style = v === "none" ? null : pe.d.name_style ? switchKind(pe.d.name_style, v) : defNameStyle(v);
       draw();
       renderPreview();
     })));
     if (!st) return;
-    box.append(
-      labeled("Police", selectEl(Object.keys(FONT_STACKS).map((k) => [k, FONT_LABELS[k]]), st.font, (v) => { st.font = v; schedulePreview(); })),
-      labeled("Effet", selectEl([["none", "Aucun"], ["glow", "Lueur"], ["shadow", "Ombre portée"]], st.effect, (v) => { st.effect = v; schedulePreview(); })),
-    );
-    if (st.kind === "solid") box.append(labeled("Couleur", colorInput(st.stops[0].color, (v) => { st.stops[0].color = v; schedulePreview(); })));
-    else box.append(labeled("Couleurs", gradientEditor(st, { minStops: 2, maxStops: 4, height: "h-20", onChange: schedulePreview })));
+    const grid = fontGrid(st, () => { draw(); renderPreview(); });
+    const sync = () => { grid.refresh(); schedulePreview(); };
+    box.append(labeled("Police", grid));
+    if (st.kind === "solid") {
+      box.append(labeled("Couleur", colorInput(st.stops[0].color, (v) => { st.stops[0].color = v; sync(); })));
+    } else if (st.kind === "gradient" || st.kind === "animated") {
+      box.append(labeled("Couleurs", gradientEditor(st, { minStops: 2, maxStops: 4, height: "h-20", onChange: sync })));
+    } else if (st.kind === "prism") {
+      box.append(labeled("Direction de l'arc-en-ciel", dirPad(st, (d) => { st.dir = d; draw(); renderPreview(); })));
+    } else if (st.kind === "beacon") {
+      box.append(
+        labeled("Couleur ou dégradé (une seule couleur = couleur unie)", gradientEditor(st, { minStops: 1, maxStops: 4, height: "h-20", onChange: sync })),
+        labeled("Direction du reflet", dirPad(st, (d) => { st.dir = d; draw(); renderPreview(); })),
+      );
+    }
+    box.append(labeled("Lueur ou ombre", selectEl([["none", "Aucune"], ["glow", "Lueur"], ["shadow", "Ombre portée"]], st.effect, (v) => { st.effect = v; sync(); })));
   };
   draw();
   return box;

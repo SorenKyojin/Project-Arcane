@@ -191,7 +191,7 @@ struct ChannelOrder {
 }
 
 /// Version de l'API : le client l'affiche et prévient si le serveur lancé n'est pas à jour.
-const API_VERSION: i64 = 13;
+const API_VERSION: i64 = 14;
 
 async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": API_VERSION }))
@@ -1785,7 +1785,9 @@ async fn reorder_channels(
 
 /// Photos de profil par défaut (fichiers du dossier df_pfp, à la racine du projet).
 const DEFAULT_AVATARS: [&str; 5] = ["blobby1.png", "blobby2.png", "blobby3.png", "blobby4.png", "blobby5.png"];
-const NAME_FONTS: [&str; 8] = ["default", "serif", "mono", "rounded", "script", "display", "elegant", "tech"];
+const NAME_FONTS: [&str; 11] = [
+    "default", "serif", "mono", "rounded", "script", "display", "elegant", "tech", "gothic", "doom", "metal",
+];
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Stop {
@@ -1803,10 +1805,17 @@ struct BgStyle {
 #[derive(Serialize, Deserialize, Clone)]
 struct NameStyle {
     font: String,
-    kind: String, // solid | gradient | animated
+    kind: String, // solid | gradient | animated | prism | beacon
     angle: f64,
     stops: Vec<Stop>,
     effect: String, // none | glow | shadow
+    /// Direction de l'animation (prisme, phare) : right | left | up | down | ne | nw | se | sw.
+    #[serde(default = "default_dir")]
+    dir: String,
+}
+
+fn default_dir() -> String {
+    "right".to_string()
 }
 
 /// Cadrage d'une image : décalage (en fraction de la boîte), zoom, rotation (degrés) et rapport largeur/hauteur de l'image.
@@ -1891,7 +1900,8 @@ fn valid_bg(b: &BgStyle) -> bool {
 
 fn valid_name_style(n: &NameStyle) -> bool {
     NAME_FONTS.contains(&n.font.as_str())
-        && ["solid", "gradient", "animated"].contains(&n.kind.as_str())
+        && ["solid", "gradient", "animated", "prism", "beacon"].contains(&n.kind.as_str())
+        && ["right", "left", "up", "down", "ne", "nw", "se", "sw"].contains(&n.dir.as_str())
         && ["none", "glow", "shadow"].contains(&n.effect.as_str())
         && in_range(n.angle, 0.0, 360.0)
         && valid_stops(&n.stops)

@@ -465,6 +465,34 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius
 .gc-check { display: inline-flex; align-items: center; justify-content: center; width: 1.25rem; height: 1.25rem; border-radius: .3rem; border: 2px solid rgb(var(--c-muted) / .7); color: rgb(var(--c-on)); font-size: .8rem; }
 .gc-friend.is-on .gc-check { background: rgb(var(--c-accent)); border-color: rgb(var(--c-accent)); }
 
+/* ---------- Style du pseudonyme : grille de polices, direction, effets ---------- */
+.font-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
+.font-tile {
+  position: relative; display: flex; align-items: center; justify-content: center; height: 4rem; border-radius: 10px;
+  background: rgb(var(--c-field) / .6); color: rgb(var(--c-text)); box-shadow: inset 0 0 0 1px var(--edge); transition: background .12s, box-shadow .12s;
+}
+.font-tile:hover { background: var(--c-hov2); }
+.font-tile.is-on { background: rgb(var(--c-field)); box-shadow: inset 0 0 0 2px rgb(var(--c-accent)); }
+.font-sample { font-size: 1.75rem; line-height: 1.2; }
+.font-new { position: absolute; top: .5rem; right: .55rem; width: .4rem; height: .4rem; border-radius: 9999px; background: rgb(var(--c-accent)); }
+
+.dir-pad { display: inline-grid; grid-template-columns: repeat(3, 2.25rem); gap: .25rem; }
+.dir-btn, .dir-center { display: flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; border-radius: 8px; }
+.dir-btn { background: rgb(var(--c-field) / .7); color: rgb(var(--c-text)); box-shadow: inset 0 0 0 1px var(--edge); transition: background .12s; }
+.dir-btn:hover { background: var(--c-hov); }
+.dir-btn.is-on { background: rgb(var(--c-accent)); background-image: var(--g-accent); color: rgb(var(--c-on)); }
+.dir-center::before { content: ""; width: .4rem; height: .4rem; border-radius: 9999px; background: rgb(var(--c-muted) / .5); }
+
+/* prisme : l'arc-en-ciel glisse dans la direction choisie ; phare : un reflet traverse le texte puis fait une pause */
+@keyframes name-slide { from { background-position: var(--p-from); } to { background-position: var(--p-to); } }
+@keyframes name-glint {
+  0% { background-position: var(--p-from), 0% 0%; }
+  45% { background-position: var(--p-to), 0% 0%; }
+  100% { background-position: var(--p-to), 0% 0%; }
+}
+.name-prism { animation: name-slide 4s linear infinite; }
+.name-beacon { animation: name-glint 4.5s ease-in-out infinite; }
+
 /* ---------- Animations ---------- */
 @keyframes fx-fade    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fx-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
